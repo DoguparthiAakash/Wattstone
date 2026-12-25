@@ -6,7 +6,7 @@
 #define GPU_STATUS  REG(0x30000004u)
 #define GPU_THREADS REG(0x30000008u)
 #define GPU_PROG    ((volatile uint32_t *)0x30001000u)
-#define GPU_DATA    ((volatile uint32_t *)0x30002000u)
+#define GPU_BASE    REG(0x3000000Cu)
 
 #define N 8
 
@@ -27,7 +27,8 @@ static const uint16_t matadd[] = {
     0xF000, /* RET              */
 };
 
-static volatile uint32_t result[N];   /* lives in DRAM, behind the cache */
+/* a, b and c in shared memory; CPU and GPU both use this buffer */
+static volatile uint8_t buf[3 * N];
 
 static void print(const char *s)
 {
@@ -42,9 +43,11 @@ int main(void)
     for (unsigned i = 0; i < sizeof matadd / sizeof matadd[0]; i++)
         GPU_PROG[i] = matadd[i];
     for (unsigned i = 0, a = 1, b = 2; i < N; i++, a += 4, b += 7) {
-        GPU_DATA[i] = a;
-        GPU_DATA[N + i] = b;
+        buf[i] = a;
+        buf[N + i] = b;
+        buf[2 * N + i] = 0;
     }
+    GPU_BASE = (uint32_t)buf;
     GPU_CTRL = 0;
     GPU_THREADS = N;
     GPU_CTRL = 1; /* start */
@@ -54,10 +57,9 @@ int main(void)
         if (--tries == 0) return 1;
     print("Wattstone: GPU job done\n");
 
-    for (unsigned i = 0; i < N; i++)
-        result[i] = GPU_DATA[16 + i];
+    if (GPU_STATUS & 2) return 3;
     for (unsigned i = 0, want = 3; i < N; i++, want += 11)
-        if (result[i] != want) return 2;
+        if (buf[2 * N + i] != want) return 2;
 
     print("Wattstone: results verified\n");
     return 0;

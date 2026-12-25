@@ -5,7 +5,7 @@
 //   0x1000_0000 test/console registers (exposed as io_*)
 //   0x3000_0000 GPU
 //   0x8000_0000 DRAM (CPU reset address)
-// Uncore ports 1-3 are free for further engines.
+// The CPU uses uncore port 0 and the GPU port 1; ports 2-3 are free.
 module wattstone_soc #(
     parameter SETS = 256,
     parameter WAYS = 4
@@ -104,9 +104,19 @@ module wattstone_soc #(
     logic         mem_ready_q;
     logic [31:0]  gpu_rdata, periph_rdata_q;
 
+    // GPU memory master, wired to uncore port 1.
+    logic [31:0]  g_awaddr, g_araddr, g_wstrb;
+    logic [255:0] g_wdata;
+    logic         g_awvalid, g_wvalid, g_bready, g_arvalid, g_rready;
+
     wattstone_gpu_mmio u_gpu (
         .clk(clk), .rst_n(rst_n), .sel(periph && is_gpu), .we(is_wr),
-        .addr(mem_addr[15:0]), .wdata(mem_wdata), .rdata(gpu_rdata)
+        .addr(mem_addr[15:0]), .wdata(mem_wdata), .rdata(gpu_rdata),
+        .m_awaddr(g_awaddr), .m_awvalid(g_awvalid), .m_awready(s_awready[1]),
+        .m_wdata(g_wdata), .m_wstrb(g_wstrb), .m_wvalid(g_wvalid), .m_wready(s_wready[1]),
+        .m_bresp(s_bresp[1]), .m_bvalid(s_bvalid[1]), .m_bready(g_bready),
+        .m_araddr(g_araddr), .m_arvalid(g_arvalid), .m_arready(s_arready[1]),
+        .m_rdata(s_rdata[1]), .m_rresp(s_rresp[1]), .m_rvalid(s_rvalid[1]), .m_rready(g_rready)
     );
 
     assign io_we    = periph && is_io && is_wr;
@@ -162,6 +172,23 @@ module wattstone_soc #(
         s_arburst[0] = 2'b01;
         s_arvalid[0] = (bs == B_ADDR) && !is_wr;
         s_rready[0]  = (bs == B_RESP) && !is_wr;
+
+        s_awid[1]    = 4'd1;
+        s_awaddr[1]  = g_awaddr;
+        s_awsize[1]  = 3'd5;
+        s_awburst[1] = 2'b01;
+        s_awvalid[1] = g_awvalid;
+        s_wdata[1]   = g_wdata;
+        s_wstrb[1]   = g_wstrb;
+        s_wlast[1]   = 1'b1;
+        s_wvalid[1]  = g_wvalid;
+        s_bready[1]  = g_bready;
+        s_arid[1]    = 4'd1;
+        s_araddr[1]  = g_araddr;
+        s_arsize[1]  = 3'd5;
+        s_arburst[1] = 2'b01;
+        s_arvalid[1] = g_arvalid;
+        s_rready[1]  = g_rready;
     end
 
     wattstone_uncore #(.SETS(SETS), .WAYS(WAYS)) u_uncore (

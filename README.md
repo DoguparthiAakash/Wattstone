@@ -293,6 +293,24 @@ cd ../qemu
 
 ---
 
+## 🧪 What runs today
+
+`hw/rtl/soc/wattstone_soc.sv` is a small simulated SoC: a PicoRV32 RISC-V core
+and tiny-gpu sharing memory through the system level cache. The CPU runs
+compiled C, starts a GPU job, and checks the result in shared memory.
+With Verilator and a RISC-V GCC installed: `make -C hw/sim test`.
+
+The larger blocks described above are design goals, not yet integrated.
+
+---
+
+## 📄 License
+
+Wattstone's own code is under [Apache 2.0](LICENSE). Third-party code keeps its
+own terms, listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+---
+
 ## 🤝 Contributing
 
 We welcome contributions to make open-source hardware a reality! 
