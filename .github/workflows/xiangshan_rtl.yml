@@ -26,8 +26,9 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - name: Install mill
         run: |
-          sudo curl -fL -o /usr/local/bin/mill https://github.com/com-lihaoyi/mill/releases/download/0.12.17/0.12.17
+          sudo curl -fL -o /usr/local/bin/mill https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/0.12.17/mill-dist-0.12.17.jar
           sudo chmod +x /usr/local/bin/mill
+          mill --version
       - name: Fetch XiangShan
         run: |
           git init -q xs && cd xs
