@@ -4,8 +4,9 @@
 // through the arbiter and system level cache, and drives the GPU over MMIO.
 //   0x1000_0000 test/console registers (exposed as io_*)
 //   0x3000_0000 GPU
+//   0x5000_0000 NPU
 //   0x8000_0000 DRAM (CPU reset address)
-// The CPU uses uncore port 0 and the GPU port 1; ports 2-3 are free.
+// Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = free.
 module wattstone_soc #(
     parameter SETS = 256,
     parameter WAYS = 4
@@ -96,6 +97,7 @@ module wattstone_soc #(
 
     wire is_dram = mem_addr[31];
     wire is_gpu  = mem_addr[31:24] == 8'h30;
+    wire is_npu  = mem_addr[31:24] == 8'h50;
     wire is_io   = mem_addr[31:16] == 16'h1000;
     wire is_wr   = mem_wstrb != 4'b0;
 
@@ -119,6 +121,23 @@ module wattstone_soc #(
         .m_rdata(s_rdata[1]), .m_rresp(s_rresp[1]), .m_rvalid(s_rvalid[1]), .m_rready(g_rready)
     );
 
+    logic [31:0]  npu_rdata;
+    logic [31:0]  n_awaddr, n_araddr;
+    logic [255:0] n_wdata;
+    logic [7:0]   n_awlen, n_arlen;
+    logic         n_awvalid, n_wvalid, n_wlast, n_bready, n_arvalid, n_rready;
+
+    wattstone_npu u_npu (
+        .clk(clk), .rst_n(rst_n), .sel(periph && is_npu), .we(is_wr),
+        .addr(mem_addr[15:0]), .wdata(mem_wdata), .rdata(npu_rdata),
+        .m_awaddr(n_awaddr), .m_awlen(n_awlen), .m_awvalid(n_awvalid), .m_awready(s_awready[2]),
+        .m_wdata(n_wdata), .m_wlast(n_wlast), .m_wvalid(n_wvalid), .m_wready(s_wready[2]),
+        .m_bresp(s_bresp[2]), .m_bvalid(s_bvalid[2]), .m_bready(n_bready),
+        .m_araddr(n_araddr), .m_arlen(n_arlen), .m_arvalid(n_arvalid), .m_arready(s_arready[2]),
+        .m_rdata(s_rdata[2]), .m_rresp(s_rresp[2]), .m_rlast(s_rlast[2]),
+        .m_rvalid(s_rvalid[2]), .m_rready(n_rready)
+    );
+
     assign io_we    = periph && is_io && is_wr;
     assign io_addr  = mem_addr[15:0];
     assign io_wdata = mem_wdata;
@@ -129,7 +148,7 @@ module wattstone_soc #(
             periph_rdata_q <= '0;
         end else begin
             mem_ready_q    <= periph;
-            periph_rdata_q <= is_gpu ? gpu_rdata : 32'b0;
+            periph_rdata_q <= is_gpu ? gpu_rdata : is_npu ? npu_rdata : 32'b0;
         end
     end
 
@@ -189,6 +208,25 @@ module wattstone_soc #(
         s_arburst[1] = 2'b01;
         s_arvalid[1] = g_arvalid;
         s_rready[1]  = g_rready;
+
+        s_awid[2]    = 4'd2;
+        s_awaddr[2]  = n_awaddr;
+        s_awlen[2]   = n_awlen;
+        s_awsize[2]  = 3'd5;
+        s_awburst[2] = 2'b01;
+        s_awvalid[2] = n_awvalid;
+        s_wdata[2]   = n_wdata;
+        s_wstrb[2]   = '1;
+        s_wlast[2]   = n_wlast;
+        s_wvalid[2]  = n_wvalid;
+        s_bready[2]  = n_bready;
+        s_arid[2]    = 4'd2;
+        s_araddr[2]  = n_araddr;
+        s_arlen[2]   = n_arlen;
+        s_arsize[2]  = 3'd5;
+        s_arburst[2] = 2'b01;
+        s_arvalid[2] = n_arvalid;
+        s_rready[2]  = n_rready;
     end
 
     wattstone_uncore #(.SETS(SETS), .WAYS(WAYS)) u_uncore (

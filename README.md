@@ -296,8 +296,9 @@ cd ../qemu
 ## 🧪 What runs today
 
 `hw/rtl/soc/wattstone_soc.sv` is a small simulated SoC: a PicoRV32 RISC-V core
-and tiny-gpu sharing memory through the system level cache. The CPU runs
-compiled C, starts a GPU job, and checks the result in shared memory.
+tiny-gpu and a small INT8 matrix NPU (`wattstone_npu.sv`), all sharing memory
+through the system level cache. The CPU runs compiled C, starts GPU and NPU
+jobs, and checks the results in shared memory.
 With Verilator and a RISC-V GCC installed: `make -C hw/sim test`.
 
 The larger blocks described above are design goals, not yet integrated.

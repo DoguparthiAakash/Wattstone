@@ -43,7 +43,11 @@ module tb_soc;
         .io_addr(io_addr), .io_wdata(io_wdata), .ddr_awid(ddr_awid), .ddr_awaddr(ddr_awaddr), .ddr_awlen(ddr_awlen), .ddr_awsize(ddr_awsize), .ddr_awburst(ddr_awburst), .ddr_awvalid(ddr_awvalid), .ddr_awready(ddr_awready), .ddr_wdata(ddr_wdata), .ddr_wstrb(ddr_wstrb), .ddr_wlast(ddr_wlast), .ddr_wvalid(ddr_wvalid), .ddr_wready(ddr_wready), .ddr_bid(ddr_bid), .ddr_bresp(ddr_bresp), .ddr_bvalid(ddr_bvalid), .ddr_bready(ddr_bready), .ddr_arid(ddr_arid), .ddr_araddr(ddr_araddr), .ddr_arlen(ddr_arlen), .ddr_arsize(ddr_arsize), .ddr_arburst(ddr_arburst), .ddr_arvalid(ddr_arvalid), .ddr_arready(ddr_arready), .ddr_rid(ddr_rid), .ddr_rdata(ddr_rdata), .ddr_rresp(ddr_rresp), .ddr_rlast(ddr_rlast), .ddr_rvalid(ddr_rvalid), .ddr_rready(ddr_rready));
 
     logic [255:0] mem [2048];   // 64 KB of DRAM at 0x8000_0000
-    int writebacks = 0, gpu_reads = 0, gpu_writes = 0;
+    int writebacks = 0, gpu_reads = 0, gpu_writes = 0, npu_beats = 0;
+
+    // Three NPU jobs write eight beats each.
+    always @(posedge clk)
+        if (dut.s_wvalid[2] && dut.s_wready[2]) npu_beats <= npu_beats + 1;
 
     // The GPU must really use shared memory: 16 loads and 8 stores.
     always @(posedge clk) begin
@@ -92,13 +96,15 @@ module tb_soc;
             if (gpu_reads != 16 || gpu_writes != 8)
                 $fatal(1, "FAIL: GPU made %0d reads, %0d writes", gpu_reads, gpu_writes);
             if (writebacks == 0) $fatal(1, "FAIL: no cache write-backs");
+            if (npu_beats != 24) $fatal(1, "FAIL: NPU wrote %0d beats", npu_beats);
+            $display("PASS npu_beats=%0d", npu_beats);
             $display("PASS gpu_reads=%0d gpu_writes=%0d", gpu_reads, gpu_writes);
             $finish;
         end
     end
 
     initial begin
-        #20_000_000;
+        #200_000_000;
         $fatal(1, "TIMEOUT");
     end
 endmodule

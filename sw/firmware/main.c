@@ -8,7 +8,60 @@
 #define GPU_PROG    ((volatile uint32_t *)0x30001000u)
 #define GPU_BASE    REG(0x3000000Cu)
 
+#define NPU_CTRL    REG(0x50000000u)
+#define NPU_STATUS  REG(0x50000004u)
+#define NPU_A       REG(0x50000008u)
+#define NPU_B       REG(0x5000000Cu)
+#define NPU_C       REG(0x50000010u)
+
 #define N 8
+
+static volatile int8_t  ma[64] __attribute__((aligned(32)));
+static volatile int8_t  mb[64] __attribute__((aligned(32)));
+static volatile int32_t mc[64] __attribute__((aligned(32)));
+
+/* RV32I has no multiply instruction; this is the CPU's reference version. */
+static int32_t mul(int32_t a, int32_t b)
+{
+    uint32_t x = (uint32_t)a, y = (uint32_t)b, r = 0;
+    while (y) {
+        if (y & 1) r += x;
+        x <<= 1;
+        y >>= 1;
+    }
+    return (int32_t)r;
+}
+
+/* Multiply two matrices on the NPU and check every element on the CPU. */
+static int npu_test(int8_t seed)
+{
+    int8_t v = seed;
+    for (unsigned i = 0; i < 64; i++) {
+        ma[i] = v;          v = (int8_t)(v + 37);
+        mb[i] = v;          v = (int8_t)(v + 91);
+    }
+    ma[0] = -128;
+    mb[0] = -128;           /* extreme values */
+
+    NPU_A = (uint32_t)ma;
+    NPU_B = (uint32_t)mb;
+    NPU_C = (uint32_t)mc;
+    NPU_CTRL = 1;
+
+    unsigned tries = 100000;
+    while (!(NPU_STATUS & 1))
+        if (--tries == 0) return 4;
+    if (NPU_STATUS & 2) return 5;
+
+    for (unsigned r = 0; r < 8; r++)
+        for (unsigned c = 0; c < 8; c++) {
+            int32_t want = 0;
+            for (unsigned k = 0; k < 8; k++)
+                want += mul(ma[8 * r + k], mb[8 * k + c]);
+            if (mc[8 * r + c] != want) return 6;
+        }
+    return 0;
+}
 
 /* GPU kernel: c[i] = a[i] + b[i], with a at 0, b at 8, c at 16 */
 static const uint16_t matadd[] = {
@@ -62,5 +115,11 @@ int main(void)
         if (buf[2 * N + i] != want) return 2;
 
     print("Wattstone: results verified\n");
+
+    for (int8_t seed = 1; seed < 4; seed++) {   /* back-to-back NPU jobs */
+        int err = npu_test(seed);
+        if (err) return err;
+    }
+    print("Wattstone: NPU results verified\n");
     return 0;
 }
