@@ -1,0 +1,51 @@
+name: XiangShan RTL
+
+on:
+  push:
+    paths: ['.github/workflows/xiangshan_rtl.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XS_COMMIT: 869d375d119a645b0dbb314fb1c9d2403f14053a   # kunminghu-v3
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 32G /mnt/xs.swap
+          sudo chmod 600 /mnt/xs.swap && sudo mkswap /mnt/xs.swap && sudo swapon /mnt/xs.swap
+          free -h; df -h / /mnt
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Install mill
+        run: |
+          sudo curl -fL -o /usr/local/bin/mill https://github.com/com-lihaoyi/mill/releases/download/0.12.17/0.12.17
+          sudo chmod +x /usr/local/bin/mill
+      - name: Fetch XiangShan
+        run: |
+          git init -q xs && cd xs
+          git remote add origin https://github.com/OpenXiangShan/XiangShan
+          git fetch -q --depth 1 origin "$XS_COMMIT" && git checkout -q FETCH_HEAD
+          make init
+      - name: Generate Verilog (MinimalConfig, one core)
+        working-directory: xs
+        run: make verilog CONFIG=MinimalConfig NUM_CORES=1 JVM_XMX=30G NOOP_HOME="$PWD"
+      - name: Report
+        working-directory: xs
+        run: |
+          ls build/rtl | wc -l
+          du -sh build/rtl
+          ls build/rtl/XSTop.sv
+          sed -n '/^module XSTop/,/);/p' build/rtl/XSTop.sv | head -200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiangshan-minimal-rtl
+          path: xs/build/rtl
+          retention-days: 30
