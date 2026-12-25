@@ -4,7 +4,7 @@ GPU    = $(addprefix $(GPUDIR)/,alu.sv lsu.sv pc.sv registers.sv decoder.sv fetc
 SOC    = ../rtl/ip/cpu/picorv32/picorv32.v $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv
 FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
-VFLAGS = --binary --timing -j 0 -Wno-fatal
+VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
 
 test: test-uncore test-soc
 
