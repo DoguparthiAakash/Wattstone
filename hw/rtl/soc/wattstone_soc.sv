@@ -1,0 +1,170 @@
+`timescale 1ns / 1ps
+
+// Minimal working Wattstone SoC: a RISC-V core (PicoRV32) that reaches DRAM
+// through the arbiter and system level cache, and drives the GPU over MMIO.
+//   0x1000_0000 test/console registers (exposed as io_*)
+//   0x3000_0000 GPU
+//   0x8000_0000 DRAM (CPU reset address)
+// Uncore ports 1-3 are free for further engines.
+module wattstone_soc #(
+    parameter SETS = 256,
+    parameter WAYS = 4
+)(
+    input  logic        clk,
+    input  logic        rst_n,
+    output logic        trap,
+    output logic        io_we,
+    output logic [15:0] io_addr,
+    output logic [31:0] io_wdata,
+    output logic [3:0] ddr_awid,
+    output logic [31:0] ddr_awaddr,
+    output logic [7:0] ddr_awlen,
+    output logic [2:0] ddr_awsize,
+    output logic [1:0] ddr_awburst,
+    output logic  ddr_awvalid,
+    input  logic  ddr_awready,
+    output logic [255:0] ddr_wdata,
+    output logic [31:0] ddr_wstrb,
+    output logic  ddr_wlast,
+    output logic  ddr_wvalid,
+    input  logic  ddr_wready,
+    input  logic [3:0] ddr_bid,
+    input  logic [1:0] ddr_bresp,
+    input  logic  ddr_bvalid,
+    output logic  ddr_bready,
+    output logic [3:0] ddr_arid,
+    output logic [31:0] ddr_araddr,
+    output logic [7:0] ddr_arlen,
+    output logic [2:0] ddr_arsize,
+    output logic [1:0] ddr_arburst,
+    output logic  ddr_arvalid,
+    input  logic  ddr_arready,
+    input  logic [3:0] ddr_rid,
+    input  logic [255:0] ddr_rdata,
+    input  logic [1:0] ddr_rresp,
+    input  logic  ddr_rlast,
+    input  logic  ddr_rvalid,
+    output logic  ddr_rready
+);
+    logic [3:0][3:0] s_awid;
+    logic [3:0][31:0] s_awaddr;
+    logic [3:0][7:0] s_awlen;
+    logic [3:0][2:0] s_awsize;
+    logic [3:0][1:0] s_awburst;
+    logic [3:0] s_awvalid;
+    logic [3:0] s_awready;
+    logic [3:0][255:0] s_wdata;
+    logic [3:0][31:0] s_wstrb;
+    logic [3:0] s_wlast;
+    logic [3:0] s_wvalid;
+    logic [3:0] s_wready;
+    logic [3:0][3:0] s_bid;
+    logic [3:0][1:0] s_bresp;
+    logic [3:0] s_bvalid;
+    logic [3:0] s_bready;
+    logic [3:0][3:0] s_arid;
+    logic [3:0][31:0] s_araddr;
+    logic [3:0][7:0] s_arlen;
+    logic [3:0][2:0] s_arsize;
+    logic [3:0][1:0] s_arburst;
+    logic [3:0] s_arvalid;
+    logic [3:0] s_arready;
+    logic [3:0][3:0] s_rid;
+    logic [3:0][255:0] s_rdata;
+    logic [3:0][1:0] s_rresp;
+    logic [3:0] s_rlast;
+    logic [3:0] s_rvalid;
+    logic [3:0] s_rready;
+
+    logic        mem_valid, mem_ready;
+    logic [31:0] mem_addr, mem_wdata, mem_rdata;
+    logic [3:0]  mem_wstrb;
+
+    picorv32 #(
+        .PROGADDR_RESET(32'h8000_0000),
+        .STACKADDR(32'h8001_0000)
+    ) u_cpu (
+        .clk(clk), .resetn(rst_n), .trap(trap),
+        .mem_valid(mem_valid), .mem_instr(), .mem_ready(mem_ready),
+        .mem_addr(mem_addr), .mem_wdata(mem_wdata), .mem_wstrb(mem_wstrb),
+        .mem_rdata(mem_rdata),
+        .mem_la_read(), .mem_la_write(), .mem_la_addr(), .mem_la_wdata(), .mem_la_wstrb(),
+        .pcpi_valid(), .pcpi_insn(), .pcpi_rs1(), .pcpi_rs2(),
+        .pcpi_wr(1'b0), .pcpi_rd(32'b0), .pcpi_wait(1'b0), .pcpi_ready(1'b0),
+        .irq(32'b0), .eoi(), .trace_valid(), .trace_data()
+    );
+
+    wire is_dram = mem_addr[31];
+    wire is_gpu  = mem_addr[31:24] == 8'h30;
+    wire is_io   = mem_addr[31:16] == 16'h1000;
+    wire is_wr   = mem_wstrb != 4'b0;
+
+    // One-cycle peripheral accesses.
+    wire          periph = mem_valid && !is_dram && !mem_ready_q;
+    logic         mem_ready_q;
+    logic [31:0]  gpu_rdata, periph_rdata_q;
+
+    wattstone_gpu_mmio u_gpu (
+        .clk(clk), .rst_n(rst_n), .sel(periph && is_gpu), .we(is_wr),
+        .addr(mem_addr[15:0]), .wdata(mem_wdata), .rdata(gpu_rdata)
+    );
+
+    assign io_we    = periph && is_io && is_wr;
+    assign io_addr  = mem_addr[15:0];
+    assign io_wdata = mem_wdata;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            mem_ready_q    <= 1'b0;
+            periph_rdata_q <= '0;
+        end else begin
+            mem_ready_q    <= periph;
+            periph_rdata_q <= is_gpu ? gpu_rdata : 32'b0;
+        end
+    end
+
+    // 32-bit CPU accesses become single-beat 256-bit AXI transfers.
+    typedef enum logic [1:0] {B_IDLE, B_ADDR, B_DATA, B_RESP} bstate_t;
+    bstate_t bs;
+    wire [2:0] lane = mem_addr[4:2];
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) bs <= B_IDLE;
+        else case (bs)
+            B_IDLE: if (mem_valid && is_dram) bs <= B_ADDR;
+            B_ADDR: if (is_wr ? s_awready[0] : s_arready[0]) bs <= is_wr ? B_DATA : B_RESP;
+            B_DATA: if (s_wready[0]) bs <= B_RESP;
+            B_RESP: if (is_wr ? s_bvalid[0] : s_rvalid[0]) bs <= B_IDLE;
+        endcase
+    end
+
+    wire dram_ready = (bs == B_RESP) && (is_wr ? s_bvalid[0] : s_rvalid[0]);
+    assign mem_ready = mem_ready_q || dram_ready;
+    assign mem_rdata = mem_ready_q ? periph_rdata_q : s_rdata[0][32*lane +: 32];
+
+    always_comb begin
+        s_awid = '0; s_awaddr = '0; s_awlen = '0; s_awsize = '0; s_awburst = '0; s_awvalid = '0;
+        s_wdata = '0; s_wstrb = '0; s_wlast = '0; s_wvalid = '0; s_bready = '0;
+        s_arid = '0; s_araddr = '0; s_arlen = '0; s_arsize = '0; s_arburst = '0; s_arvalid = '0;
+        s_rready = '0;
+
+        s_awaddr[0]  = {mem_addr[31:5], 5'b0};
+        s_awsize[0]  = 3'd5;
+        s_awburst[0] = 2'b01;
+        s_awvalid[0] = (bs == B_ADDR) && is_wr;
+        s_wdata[0]   = {8{mem_wdata}};
+        s_wstrb[0]   = 32'(mem_wstrb) << (4 * lane);
+        s_wlast[0]   = 1'b1;
+        s_wvalid[0]  = (bs == B_DATA);
+        s_bready[0]  = (bs == B_RESP) && is_wr;
+        s_araddr[0]  = {mem_addr[31:5], 5'b0};
+        s_arsize[0]  = 3'd5;
+        s_arburst[0] = 2'b01;
+        s_arvalid[0] = (bs == B_ADDR) && !is_wr;
+        s_rready[0]  = (bs == B_RESP) && !is_wr;
+    end
+
+    wattstone_uncore #(.SETS(SETS), .WAYS(WAYS)) u_uncore (
+        .clk(clk), .rst_n(rst_n), .s_awid(s_awid), .s_awaddr(s_awaddr), .s_awlen(s_awlen), .s_awsize(s_awsize), .s_awburst(s_awburst), .s_awvalid(s_awvalid), .s_awready(s_awready), .s_wdata(s_wdata), .s_wstrb(s_wstrb), .s_wlast(s_wlast), .s_wvalid(s_wvalid), .s_wready(s_wready), .s_bid(s_bid), .s_bresp(s_bresp), .s_bvalid(s_bvalid), .s_bready(s_bready), .s_arid(s_arid), .s_araddr(s_araddr), .s_arlen(s_arlen), .s_arsize(s_arsize), .s_arburst(s_arburst), .s_arvalid(s_arvalid), .s_arready(s_arready), .s_rid(s_rid), .s_rdata(s_rdata), .s_rresp(s_rresp), .s_rlast(s_rlast), .s_rvalid(s_rvalid), .s_rready(s_rready), .ddr_awid(ddr_awid), .ddr_awaddr(ddr_awaddr), .ddr_awlen(ddr_awlen), .ddr_awsize(ddr_awsize), .ddr_awburst(ddr_awburst), .ddr_awvalid(ddr_awvalid), .ddr_awready(ddr_awready), .ddr_wdata(ddr_wdata), .ddr_wstrb(ddr_wstrb), .ddr_wlast(ddr_wlast), .ddr_wvalid(ddr_wvalid), .ddr_wready(ddr_wready), .ddr_bid(ddr_bid), .ddr_bresp(ddr_bresp), .ddr_bvalid(ddr_bvalid), .ddr_bready(ddr_bready), .ddr_arid(ddr_arid), .ddr_araddr(ddr_araddr), .ddr_arlen(ddr_arlen), .ddr_arsize(ddr_arsize), .ddr_arburst(ddr_arburst), .ddr_arvalid(ddr_arvalid), .ddr_arready(ddr_arready), .ddr_rid(ddr_rid), .ddr_rdata(ddr_rdata), .ddr_rresp(ddr_rresp), .ddr_rlast(ddr_rlast), .ddr_rvalid(ddr_rvalid), .ddr_rready(ddr_rready)
+    );
+endmodule

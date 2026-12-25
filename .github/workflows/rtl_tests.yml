@@ -2,19 +2,19 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  uncore:
+  simulate:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y verilator
+      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf
       - run: make -C hw/sim test
