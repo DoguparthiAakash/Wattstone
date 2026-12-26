@@ -301,7 +301,13 @@ through the system level cache. The CPU runs compiled C, starts GPU and NPU
 jobs, and checks the results in shared memory.
 With Verilator and a RISC-V GCC installed: `make -C hw/sim test`.
 
-The larger blocks described above are design goals, not yet integrated.
+`hw/rtl/soc/wattstone_xs_soc.sv` is the same system with XiangShan
+(Kunminghu, `MinimalConfig`, one core) as the CPU. The "XiangShan SoC" workflow
+generates XiangShan from a pinned upstream commit and runs the same program in
+RV64. The GPU and NPU are not cache coherent with the CPU, so software flushes
+shared buffers with Zicbom instructions.
+
+Linux does not boot yet. The other blocks described above are design goals.
 
 ---
 
