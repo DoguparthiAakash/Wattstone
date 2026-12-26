@@ -105,9 +105,10 @@ module system_level_cache #(
 
     logic [DATA_WIDTH-1:0] data_q  [SETS][WAYS];
     logic [TAG_W-1:0]      tag_q   [SETS][WAYS];
-    logic [WAYS-1:0]       valid_q [SETS];
-    logic [WAYS-1:0]       dirty_q [SETS];
-    logic [WAY_W-1:0]      rr_q    [SETS];
+    // Packed so that reset is a single assignment at any size.
+    logic [SETS-1:0][WAYS-1:0]  valid_q;
+    logic [SETS-1:0][WAYS-1:0]  dirty_q;
+    logic [SETS-1:0][WAY_W-1:0] rr_q;
 
     state_t                state;
     logic                  is_write, fail;
@@ -190,11 +191,9 @@ module system_level_cache #(
             resp_q    <= 2'b00;
             beat_resp <= 2'b00;
             beat_q    <= '0;
-            for (int i = 0; i < SETS; i++) begin
-                valid_q[i] <= '0;
-                dirty_q[i] <= '0;
-                rr_q[i]    <= '0;
-            end
+            valid_q <= '0;
+            dirty_q <= '0;
+            rr_q    <= '0;
         end else begin
             case (state)
                 IDLE: begin
