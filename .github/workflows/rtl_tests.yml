@@ -2,9 +2,9 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**']
   workflow_dispatch:
 
 permissions:
@@ -16,10 +16,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler
+      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler gcc-riscv64-linux-gnu
       - name: Fetch the official RISC-V tests (pinned)
         run: |
           git clone -q https://github.com/riscv-software-src/riscv-tests /tmp/riscv-tests
           git -C /tmp/riscv-tests checkout -q d11abcf43810c3f3abcb3e033d4b7de165cd07e7
           git -C /tmp/riscv-tests submodule update --init env
       - run: make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
+      - name: Fetch OpenSBI (pinned, v1.9)
+        run: |
+          git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
+          git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
+      - name: Boot OpenSBI and a supervisor-mode payload
+        run: make -C hw/sim test-boot OPENSBI=/tmp/opensbi
