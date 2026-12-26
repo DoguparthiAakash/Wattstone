@@ -295,19 +295,19 @@ cd ../qemu
 
 ## 🧪 What runs today
 
-`hw/rtl/soc/wattstone_soc.sv` is a small simulated SoC: a PicoRV32 RISC-V core
-tiny-gpu and a small INT8 matrix NPU (`wattstone_npu.sv`), all sharing memory
-through the system level cache. The CPU runs compiled C, starts GPU and NPU
-jobs, and checks the results in shared memory.
-With Verilator and a RISC-V GCC installed: `make -C hw/sim test`.
+`hw/rtl/soc/wattstone_soc.sv` is a simulated SoC built around **Wattcore**
+(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64IMAC core with supervisor mode, Sv39 virtual memory, an instruction
+cache and interrupts.
+It shares memory through the system level cache with tiny-gpu, a small INT8
+matrix NPU and a systolic-array TPU.
+With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
+`make -C hw/sim test RISCV_TESTS=/path/to/riscv-tests`.
+See [docs/TESTING.md](docs/TESTING.md).
 
-`hw/rtl/soc/wattstone_xs_soc.sv` is the same system with XiangShan
-(Kunminghu, `MinimalConfig`, one core) as the CPU. The "XiangShan SoC" workflow
-generates XiangShan from a pinned upstream commit and runs the same program in
-RV64. The GPU and NPU are not cache coherent with the CPU, so software flushes
-shared buffers with Zicbom instructions.
-
-Linux does not boot yet. The other blocks described above are design goals.
+The platform has a 16550-style serial port, a RISC-V interrupt controller (PLIC)
+and a device tree. In simulation it boots OpenSBI v1.9, which starts a small
+supervisor-mode test program. The Linux kernel has not been booted yet. The other blocks described above
+are design goals.
 
 ---
 

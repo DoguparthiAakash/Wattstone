@@ -1,7 +1,6 @@
 /*
- * Device Tree Source for the Wattstone SoC
- * 
- * Maps hardware to Linux, especially the GPU, TPU, and NPU regions.
+ * Device tree for the Wattstone SoC. It describes hw/rtl/soc/wattstone_soc.sv;
+ * keep the two in step.
  */
 
 /dts-v1/;
@@ -10,7 +9,11 @@
     #address-cells = <2>;
     #size-cells = <2>;
     compatible = "wattstone,soc";
-    model = "Wattstone SoC System";
+    model = "Wattstone SoC";
+
+    aliases {
+        serial0 = &uart0;
+    };
 
     chosen {
         bootargs = "console=ttyS0,115200 earlycon";
@@ -20,15 +23,20 @@
     cpus {
         #address-cells = <1>;
         #size-cells = <0>;
-        timebase-frequency = <10000000>;
+        /* The timer counts core clocks. */
+        timebase-frequency = <50000000>;
 
-        cpu0: cpu@0 {
+        cpu@0 {
             device_type = "cpu";
             compatible = "riscv";
             reg = <0>;
             status = "okay";
+            riscv,isa = "rv64imac_zicsr_zifencei";
+            riscv,isa-base = "rv64i";
+            riscv,isa-extensions = "i", "m", "a", "c", "zicsr", "zifencei",
+                                   "zicntr";
             mmu-type = "riscv,sv39";
-            
+
             cpu0_intc: interrupt-controller {
                 #interrupt-cells = <1>;
                 compatible = "riscv,cpu-intc";
@@ -37,45 +45,59 @@
         };
     };
 
+    /* Depends on the board; the chip can address up to 2 GB from here. */
     memory@80000000 {
         device_type = "memory";
-        // Default 16GB RAM for simulation/boot
-        reg = <0x0 0x80000000 0x4 0x00000000>;
+        reg = <0x0 0x80000000 0x0 0x10000000>;   /* 256 MB */
     };
 
     soc {
         #address-cells = <2>;
         #size-cells = <2>;
         compatible = "simple-bus";
+        interrupt-parent = <&plic>;
         ranges;
+
+        clint@2000000 {
+            compatible = "sifive,clint0", "riscv,clint0";
+            reg = <0x0 0x02000000 0x0 0x10000>;
+            interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+        };
+
+        plic: interrupt-controller@c000000 {
+            compatible = "sifive,plic-1.0.0", "riscv,plic0";
+            reg = <0x0 0x0c000000 0x0 0x4000000>;
+            #address-cells = <0>;
+            #interrupt-cells = <1>;
+            interrupt-controller;
+            interrupts-extended = <&cpu0_intc 11>, <&cpu0_intc 9>;
+            riscv,ndev = <10>;
+        };
 
         uart0: serial@10000000 {
             compatible = "ns16550a";
-            reg = <0x0 0x10000000 0x0 0x1000>;
+            reg = <0x0 0x10000000 0x0 0x100>;
             interrupts = <10>;
             clock-frequency = <50000000>;
-            status = "okay";
         };
 
-        gpu: gpu@30000000 {
-            compatible = "wattstone,opengpu";
-            reg = <0x0 0x30000000 0x0 0x1000000>;
-            interrupts = <11>;
-            status = "okay";
+        /* The accelerators have no Linux drivers yet. */
+        gpu@30000000 {
+            compatible = "wattstone,gpu";
+            reg = <0x0 0x30000000 0x0 0x10000>;
+            interrupts = <1>;
         };
 
-        tpu: tpu@40000000 {
-            compatible = "wattstone,opentpu";
-            reg = <0x0 0x40000000 0x0 0x1000000>;
-            interrupts = <12>;
-            status = "okay";
+        npu@50000000 {
+            compatible = "wattstone,npu";
+            reg = <0x0 0x50000000 0x0 0x1000>;
+            interrupts = <2>;
         };
 
-        npu: npu@50000000 {
-            compatible = "wattstone,coralnpu";
-            reg = <0x0 0x50000000 0x0 0x1000000>;
-            interrupts = <13>;
-            status = "okay";
+        tpu@60000000 {
+            compatible = "wattstone,tpu";
+            reg = <0x0 0x60000000 0x0 0x1000>;
+            interrupts = <3>;
         };
     };
 };

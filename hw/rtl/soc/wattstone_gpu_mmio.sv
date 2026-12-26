@@ -15,6 +15,7 @@ module wattstone_gpu_mmio (
     input  logic [15:0] addr,
     input  logic [31:0] wdata,
     output logic [31:0] rdata,
+    output logic        irq,      // high while a finished job is flagged done
 
     // Shared memory (single-beat AXI4, 256-bit)
     output logic [31:0]  m_awaddr,
@@ -131,6 +132,7 @@ module wattstone_gpu_mmio (
         end
     end
 
+    assign irq       = done;
     assign m_araddr  = {req_addr[31:5], 5'b0};
     assign m_awaddr  = {req_addr[31:5], 5'b0};
     assign m_arvalid = (ms == M_AR);
