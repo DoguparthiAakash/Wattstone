@@ -305,8 +305,8 @@ With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
 See [docs/TESTING.md](docs/TESTING.md).
 
 The platform has a 16550-style serial port, a RISC-V interrupt controller (PLIC)
-and a device tree. Linux does not boot yet: that still needs firmware (OpenSBI),
-a kernel build and far more memory in simulation. The other blocks described above
+and a device tree. In simulation it boots OpenSBI v1.9, which starts a small
+supervisor-mode test program. The Linux kernel has not been booted yet. The other blocks described above
 are design goals.
 
 ---

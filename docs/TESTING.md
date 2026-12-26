@@ -19,6 +19,7 @@ make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
 | `test-uncore` | Arbiter and cache under random traffic from four masters |
 | `test-soc` | C firmware: GPU, NPU, TPU jobs, timer, software and PLIC interrupts, serial port in and out, with and without the instruction cache |
 | `test-dts` | The Linux device tree compiles |
+| `test-boot` | OpenSBI v1.9 boots and starts a supervisor-mode program that checks SBI calls and the timer interrupt (run separately, needs `OPENSBI=<checkout>` and `gcc-riscv64-linux-gnu`) |
 | `test-isa` | Official rv64ui, um, ua and uc tests, bare and under Sv39, plus rv64mi and rv64si |
 
 ## Not covered
