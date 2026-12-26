@@ -287,13 +287,13 @@ module wattcore #(
             end else if ((is_jal || is_jalr || (is_branch && branch_legal && taken))
                          && target[1:0] != 0) begin
                 trap = 1'b1; cause = 64'd0; tval = target;
-            end else if ((((is_load || is_store) && mem_legal) ||
-                           (is_amo && amo_legal) || (is_amo && amo_legal))
+            end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal))
                          && misaligned) begin
                 trap = 1'b1; cause = (is_load || is_lr) ? 64'd4 : 64'd6; tval = ea;
             end else if (!(is_lui || is_auipc || is_jal || is_jalr || is_fence ||
                            (is_branch && branch_legal) ||
                            ((is_load || is_store) && mem_legal) ||
+                           (is_amo && amo_legal) ||
                            (is_alu && alu_legal) || is_mul || is_divrem ||
                            (is_csr && csr_legal) || is_mret || is_wfi)) begin
                 trap = 1'b1;
