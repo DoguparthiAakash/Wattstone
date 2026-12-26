@@ -1,15 +1,15 @@
 #!/bin/sh
-# Build and run the official rv64ui, rv64um and rv64ua tests on Wattstone.
+# Build and run the official rv64ui, rv64um, rv64ua and rv64uc tests on Wattstone.
 # Usage: run_isa.sh <riscv-tests checkout> <simulator> <tool prefix>
 set -eu
 T=$1 SIM=$2 CROSS=$3
 mkdir -p isa
 pass=0 fail=0
-for src in "$T"/isa/rv64ui/*.S "$T"/isa/rv64um/*.S "$T"/isa/rv64ua/*.S; do
+for src in "$T"/isa/rv64ui/*.S "$T"/isa/rv64um/*.S "$T"/isa/rv64ua/*.S "$T"/isa/rv64uc/*.S; do
     name=$(basename "$(dirname "$src")")-$(basename "$src" .S)
     # ma_data needs hardware misaligned access, which Wattcore traps instead.
     [ "$name" = rv64ui-ma_data ] && continue
-    "${CROSS}gcc" -march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static \
+    "${CROSS}gcc" -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static \
         -fvisibility=hidden -nostdlib -nostartfiles -I"$T/env/p" -I"$T/isa/macros/scalar" \
         -T"$T/env/p/link.ld" "$src" -o "isa/$name.elf"
     "${CROSS}objcopy" -O binary "isa/$name.elf" "isa/$name.bin"

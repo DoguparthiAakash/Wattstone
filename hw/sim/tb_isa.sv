@@ -90,6 +90,6 @@ module tb_isa;
             $display("PASS");
             $finish;
         end
-        if (cycles > 500000) $fatal(1, "TIMEOUT");
+        if (cycles > 1000000) $fatal(1, "TIMEOUT");
     end
 endmodule

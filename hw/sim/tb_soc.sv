@@ -97,7 +97,7 @@ module tb_soc #(parameter bit ICACHE = 1);
             if (gpu_reads != 16 || gpu_writes != 8)
                 $fatal(1, "FAIL: GPU made %0d reads, %0d writes", gpu_reads, gpu_writes);
             if (writebacks == 0) $fatal(1, "FAIL: no cache write-backs");
-            if (npu_beats != 32) $fatal(1, "FAIL: NPU wrote %0d beats", npu_beats);
+            if (npu_beats != 40) $fatal(1, "FAIL: NPU wrote %0d beats", npu_beats);
             $display("PASS npu_beats=%0d", npu_beats);
             $display("CYCLES icache=%0d total=%0d", ICACHE, cycles);
             $display("PASS gpu_reads=%0d gpu_writes=%0d", gpu_reads, gpu_writes);

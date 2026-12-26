@@ -1,7 +1,7 @@
 UNCORE = ../rtl/interconnect/wattstone_axi_arbiter.sv ../rtl/slc/system_level_cache.sv ../rtl/wattstone_uncore.sv
 GPUDIR = ../rtl/ip/tiny-gpu/src
 GPU    = $(addprefix $(GPUDIR)/,alu.sv lsu.sv pc.sv registers.sv decoder.sv fetcher.sv scheduler.sv core.sv dispatch.sv dcr.sv controller.sv gpu.sv)
-SOC    = ../rtl/cpu/wattcore.sv $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
+SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
 FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
@@ -13,7 +13,7 @@ test-uncore:
 	./obj_uncore/Vtb_uncore
 
 firmware.hex: $(FW)/start.S $(FW)/main.c $(FW)/link.ld
-	$(CROSS)gcc -march=rv64ima -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -fno-tree-loop-distribute-patterns -T $(FW)/link.ld $(FW)/start.S $(FW)/main.c -o firmware.elf
+	$(CROSS)gcc -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -fno-tree-loop-distribute-patterns -T $(FW)/link.ld $(FW)/start.S $(FW)/main.c -o firmware.elf
 	$(CROSS)objcopy -O binary firmware.elf firmware.bin
 	python3 -c "d=open('firmware.bin','rb').read(); d+=bytes(-len(d)%32); print('\n'.join(d[i:i+32][::-1].hex() for i in range(0,len(d),32)))" > $@
 

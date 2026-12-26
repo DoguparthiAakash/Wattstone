@@ -16,6 +16,7 @@ module wattstone_tpu (
     input  logic [15:0] addr,
     input  logic [31:0] wdata,
     output logic [31:0] rdata,
+    output logic        irq,      // high while a finished job is flagged done
 
     output logic [31:0]  m_awaddr,
     output logic [7:0]   m_awlen,
@@ -161,6 +162,7 @@ module wattstone_tpu (
         end
     end
 
+    assign irq       = done;
     assign m_araddr  = (load_b ? b_base : a_base) + offset;
     assign m_arlen   = 8'd1;
     assign m_arvalid = (state == AR);

@@ -137,6 +137,63 @@ static int tpu_test(void)
     return 0;
 }
 
+#define CLINT_MSIP     REG(0x02000000u)
+#define CLINT_MTIMECMP (*(volatile uint64_t *)0x02004000u)
+#define CLINT_MTIME    (*(volatile uint64_t *)0x0200BFF8u)
+#define IRQ_ENABLE     REG(0x0200C000u)
+
+#define csr_write(c, v) __asm__ volatile ("csrw " #c ", %0" :: "r"((uint64_t)(v)))
+#define csr_read(c) __extension__ ({ uint64_t v; __asm__ volatile ("csrr %0, " #c : "=r"(v)); v; })
+
+static volatile unsigned timer_irqs, soft_irqs, npu_irqs, bad_traps;
+
+__attribute__((interrupt("machine"), aligned(4)))
+static void trap_handler(void)
+{
+    uint64_t cause = csr_read(mcause);
+    if (cause == (1ull << 63 | 7)) {            /* timer */
+        timer_irqs++;
+        CLINT_MTIMECMP = timer_irqs < 3 ? CLINT_MTIME + 500 : ~0ull;
+    } else if (cause == (1ull << 63 | 3)) {     /* software */
+        soft_irqs++;
+        CLINT_MSIP = 0;
+    } else if (cause == (1ull << 63 | 11)) {    /* accelerator finished */
+        npu_irqs++;
+        IRQ_ENABLE = 0;
+    } else {
+        bad_traps++;
+        csr_write(mie, 0);
+    }
+}
+
+static int irq_test(void)
+{
+    csr_write(mtvec, (uintptr_t)trap_handler);
+    csr_write(mie, 1u << 3 | 1u << 7 | 1u << 11);
+    CLINT_MTIMECMP = CLINT_MTIME + 500;
+    __asm__ volatile ("csrsi mstatus, 8");
+
+    unsigned tries = 100000;
+    while (timer_irqs < 3)
+        if (--tries == 0) return 11;
+
+    CLINT_MSIP = 1;
+    tries = 1000;
+    while (!soft_irqs)
+        if (--tries == 0) return 12;
+
+    NPU_CTRL = 1;               /* sleep until the NPU says it is done */
+    IRQ_ENABLE = 2;
+    tries = 100000;
+    while (!npu_irqs) {
+        __asm__ volatile ("wfi");
+        if (--tries == 0) return 13;
+    }
+
+    __asm__ volatile ("csrci mstatus, 8");
+    return (bad_traps || timer_irqs != 3 || soft_irqs != 1 || npu_irqs != 1) ? 14 : 0;
+}
+
 int main(void)
 {
     print("Wattstone: RISC-V core running\n");
@@ -174,5 +231,9 @@ int main(void)
     int err = tpu_test();
     if (err) return err;
     print("Wattstone: TPU results verified\n");
+
+    err = irq_test();
+    if (err) return err;
+    print("Wattstone: interrupts verified\n");
     return 0;
 }

@@ -1,11 +1,10 @@
 `timescale 1ns / 1ps
 
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
-// RV64IMA, Zicsr, Zifencei, machine and user modes, synchronous traps.
+// RV64IMAC, Zicsr, Zifencei, machine and user modes, traps and interrupts.
 // Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
 // so it needs no coherence with the accelerators.
-// Not yet implemented: interrupts, compressed instructions,
-// supervisor mode and virtual memory. Linux needs all of these.
+// Not yet implemented: supervisor mode and virtual memory. Linux needs all of these.
 module wattcore #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter bit ICACHE = 1,        // 4 KB direct-mapped, DRAM only
@@ -13,6 +12,11 @@ module wattcore #(
 )(
     input  logic        clk,
     input  logic        rst_n,
+
+    // Level-sensitive machine interrupts.
+    input  logic        irq_soft,
+    input  logic        irq_timer,
+    input  logic        irq_ext,
 
     // One outstanding access; valid is held until ready.
     output logic        mem_valid,
@@ -22,11 +26,14 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, EXEC, MEM, DIV, AMOW} state_t;
+    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW} state_t;
     state_t state;
 
     logic [63:0] pc;
     logic [31:0] ir;
+    logic        ir_short;      // the current instruction is 16 bits long
+    logic [15:0] ir_raw;        // its encoding, for mtval
+    logic [15:0] ir_low;        // first half of an instruction split across words
     logic [63:0] regs [32];
 
     // ---------------------------------------------------------------- decode
@@ -152,11 +159,11 @@ module wattcore #(
     end
     wire branch_legal = f3 != 2 && f3 != 3;
 
-    wire [63:0] pc4    = pc + 64'd4;
+    wire [63:0] pc_next = pc + (ir_short ? 64'd2 : 64'd4);
     wire [63:0] target = is_jal ? pc + imm_j
                        : is_jalr ? (a + imm_i) & ~64'd1
                        : (is_branch && taken) ? pc + imm_b
-                       : pc4;
+                       : pc_next;
 
     // ------------------------------------------------------------ load/store
     wire [63:0] ea = a + (is_amo ? 64'd0 : is_store ? imm_s : imm_i);
@@ -209,19 +216,28 @@ module wattcore #(
     logic [63:0]             ic_data  [ICACHE_LINES];
     logic [28-IDX-1:0]       ic_tag   [ICACHE_LINES];
     logic [ICACHE_LINES-1:0] ic_valid;
-    wire [IDX-1:0]     ic_idx = pc[3 +: IDX];
-    wire               cacheable = ICACHE && pc[63:31] == 33'd1;
-    wire [28-IDX-1:0]  pc_tag = pc[30:3+IDX];
+    // An instruction that straddles two 8-byte words takes a second fetch.
+    wire [63:0]        fetch_addr = (state == FETCH2) ? pc + 64'd2 : pc;
+    wire [IDX-1:0]     ic_idx = fetch_addr[3 +: IDX];
+    wire               cacheable = ICACHE && fetch_addr[63:31] == 33'd1;
+    wire [28-IDX-1:0]  pc_tag = fetch_addr[30:3+IDX];
     wire               ic_hit = cacheable && ic_valid[ic_idx] && ic_tag[ic_idx] == pc_tag;
     wire [63:0]        fetch_word = ic_hit ? ic_data[ic_idx] : mem_rdata;
+
+    wire [31:0] window = 32'(fetch_word >> {fetch_addr[2:1], 4'b0000});
+    wire        is_short = window[1:0] != 2'b11;
+    wire [31:0] expanded;
+    wattcore_decompress u_decompress (.c(window[15:0]), .out(expanded));
+    wire        fetching = state == FETCH || state == FETCH2;
+    wire        fetch_ok = fetching && (ic_hit || mem_ready);
 
     wire sc_fail = is_sc && !sc_ok;
     wire store_now = (state == MEM && (is_store || is_sc)) || state == AMOW;
 
     wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
 
-    assign mem_valid = (state == FETCH && pc[1:0] == 0 && !ic_hit) || state == MEM || state == AMOW;
-    assign mem_addr  = (state == FETCH) ? pc : ea;
+    assign mem_valid = (fetching && !ic_hit) || state == MEM || state == AMOW;
+    assign mem_addr  = fetching ? fetch_addr : ea;
     assign mem_wdata = (state == AMOW ? amo_new : b) << {ea[2:0], 3'b000};
     assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
 
@@ -237,14 +253,14 @@ module wattcore #(
         csr_exists = 1'b1;
         case (csr)
             12'h300: csr_rd = {51'b0, {2{mpp_m}}, 3'b0, mpie_bit, 3'b0, mie_bit, 3'b0};
-            12'h301: csr_rd = 64'h8000_0000_0010_1101;          // RV64IMAU
+            12'h301: csr_rd = 64'h8000_0000_0010_1105;          // RV64IMACU
             12'h304: csr_rd = mie;
             12'h305: csr_rd = mtvec;
             12'h340: csr_rd = mscratch;
             12'h341: csr_rd = mepc;
             12'h342: csr_rd = mcause;
             12'h343: csr_rd = mtval;
-            12'h344: csr_rd = 64'b0;                            // mip
+            12'h344: csr_rd = mip;
             12'hB00, 12'hC00: csr_rd = mcycle;
             12'hB02, 12'hC02: csr_rd = minstret;
             12'hF11, 12'hF12, 12'hF13, 12'hF14: csr_rd = 64'b0; // IDs, mhartid
@@ -270,23 +286,27 @@ module wattcore #(
     wire is_mret   = ir == 32'h3020_0073 && machine;
     wire is_wfi    = ir == 32'h1050_0073 && machine;
 
+    // ------------------------------------------------------------ interrupts
+    wire [63:0] mip = {52'b0, irq_ext, 3'b0, irq_timer, 3'b0, irq_soft, 3'b0};
+    wire [63:0] pending = mip & mie;
+    // Taken between instructions; always enabled while in user mode.
+    wire        irq_take = pending != 0 && (mie_bit || !machine);
+    wire [5:0]  irq_num  = pending[11] ? 6'd11 : pending[3] ? 6'd3 : 6'd7;
+
     // ----------------------------------------------------------------- traps
     logic        trap;
     logic [63:0] cause, tval;
     always_comb begin
         trap  = 1'b0;
         cause = 64'd2;                 // illegal instruction
-        tval  = {32'b0, ir};
-        if (state == FETCH && pc[1:0] != 0) begin
-            trap = 1'b1; cause = 64'd0; tval = pc;
-        end else if (state == EXEC) begin
-            if (is_ecall) begin
+        tval  = ir_short ? {48'b0, ir_raw} : {32'b0, ir};
+        if (state == EXEC) begin
+            if (irq_take) begin
+                trap = 1'b1; cause = {1'b1, 57'b0, irq_num}; tval = 0;
+            end else if (is_ecall) begin
                 trap = 1'b1; cause = machine ? 64'd11 : 64'd8; tval = 0;
             end else if (is_ebreak) begin
                 trap = 1'b1; cause = 64'd3; tval = pc;
-            end else if ((is_jal || is_jalr || (is_branch && branch_legal && taken))
-                         && target[1:0] != 0) begin
-                trap = 1'b1; cause = 64'd0; tval = target;
             end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal))
                          && misaligned) begin
                 trap = 1'b1; cause = (is_load || is_lr) ? 64'd4 : 64'd6; tval = ea;
@@ -319,7 +339,7 @@ module wattcore #(
                 wen  = !(is_branch || is_fence || is_mret || is_wfi);
                 wval = is_lui ? imm_u
                      : is_auipc ? pc + imm_u
-                     : (is_jal || is_jalr) ? pc4
+                     : (is_jal || is_jalr) ? pc_next
                      : is_mul ? mul_res
                      : is_csr ? csr_rd
                      : alu;
@@ -369,13 +389,24 @@ module wattcore #(
             mcycle <= mcycle + 1'b1;
 
             case (state)
-                FETCH: if (pc[1:0] == 0 && (ic_hit || mem_ready)) begin
-                    ir    <= pc[2] ? fetch_word[63:32] : fetch_word[31:0];
-                    state <= EXEC;
+                FETCH, FETCH2: if (fetch_ok) begin
                     if (!ic_hit && cacheable) begin
                         ic_data[ic_idx]  <= mem_rdata;
                         ic_tag[ic_idx]   <= pc_tag;
                         ic_valid[ic_idx] <= 1'b1;
+                    end
+                    if (state == FETCH2) begin
+                        ir       <= {window[15:0], ir_low};
+                        ir_short <= 1'b0;
+                        state    <= EXEC;
+                    end else if (!is_short && pc[2:1] == 2'b11) begin
+                        ir_low <= window[15:0];
+                        state  <= FETCH2;
+                    end else begin
+                        ir       <= is_short ? expanded : window;
+                        ir_raw   <= window[15:0];
+                        ir_short <= is_short;
+                        state    <= EXEC;
                     end
                 end
                 EXEC: if (!trap) begin
@@ -426,10 +457,10 @@ module wattcore #(
                             mpie_bit <= csr_wd[7];
                             mpp_m    <= csr_wd[12:11] == 2'b11;
                         end
-                        12'h304: mie      <= csr_wd;
-                        12'h305: mtvec    <= {csr_wd[63:2], 2'b00};
+                        12'h304: mie      <= csr_wd & 64'h888;
+                        12'h305: mtvec    <= {csr_wd[63:2], 1'b0, csr_wd[0]};
                         12'h340: mscratch <= csr_wd;
-                        12'h341: mepc     <= {csr_wd[63:2], 2'b00};
+                        12'h341: mepc     <= {csr_wd[63:1], 1'b0};
                         12'h342: mcause   <= csr_wd;
                         12'h343: mtval    <= csr_wd;
                         12'hB00: mcycle   <= csr_wd;
@@ -441,7 +472,9 @@ module wattcore #(
 
             if (trap) begin
                 state    <= FETCH;
-                pc       <= mtvec;
+                // Vectored mode offsets interrupts only.
+                pc       <= {mtvec[63:2], 2'b00} +
+                            ((mtvec[0] && cause[63]) ? {cause[61:0], 2'b00} : 64'd0);
                 mepc     <= pc;
                 mcause   <= cause;
                 mtval    <= tval;
