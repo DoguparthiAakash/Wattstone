@@ -14,6 +14,7 @@ module wattstone_clint (
     input  logic [7:0]  wstrb,
     output logic [63:0] rdata,
     input  logic [2:0]  done,       // level: GPU, NPU, TPU
+    output logic [63:0] time_now,
     output logic        irq_soft,
     output logic        irq_timer,
     output logic        irq_ext
@@ -60,6 +61,7 @@ module wattstone_clint (
         endcase
     end
 
+    assign time_now  = mtime;
     assign irq_soft  = msip;
     assign irq_timer = mtime >= mtimecmp;
     assign irq_ext   = |(done & enable);

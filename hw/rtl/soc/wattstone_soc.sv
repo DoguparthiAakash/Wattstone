@@ -85,8 +85,10 @@ module wattstone_soc #(
 
     logic irq_soft, irq_timer, irq_ext, gpu_irq, npu_irq, tpu_irq;
 
+    logic [63:0] mtime;
+
     wattcore #(.ICACHE(ICACHE)) u_cpu (
-        .clk, .rst_n, .irq_soft, .irq_timer, .irq_ext, .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
+        .clk, .rst_n, .mtime, .irq_soft, .irq_timer, .irq_ext, .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
     );
 
     // Addresses above 32 bits map nowhere. Registers are 32 bits wide and take
@@ -160,7 +162,8 @@ module wattstone_soc #(
     wattstone_clint u_clint (
         .clk, .rst_n, .sel(periph && is_clint), .addr(mem_addr[15:0]),
         .wdata(mem_wdata), .wstrb(mem_wstrb), .rdata(clint_rdata),
-        .done({tpu_irq, npu_irq, gpu_irq}), .irq_soft, .irq_timer, .irq_ext
+        .done({tpu_irq, npu_irq, gpu_irq}), .irq_soft, .irq_timer, .irq_ext,
+        .time_now(mtime)
     );
 
     assign io_we    = periph && is_io && is_wr;

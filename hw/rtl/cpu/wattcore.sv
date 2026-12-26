@@ -1,10 +1,12 @@
 `timescale 1ns / 1ps
 
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
-// RV64IMAC, Zicsr, Zifencei, machine and user modes, traps and interrupts.
+// RV64IMAC, Zicsr, Zifencei; machine, supervisor and user modes; Sv39 virtual
+// memory; traps, delegation and interrupts.
 // Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
 // so it needs no coherence with the accelerators.
-// Not yet implemented: supervisor mode and virtual memory. Linux needs all of these.
+// Not implemented: PMP, debug triggers, hardware misaligned access, ASIDs in the
+// TLB, and hardware A/D bit updates (a clear bit page-faults, as Svade allows).
 module wattcore #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter bit ICACHE = 1,        // 4 KB direct-mapped, DRAM only
@@ -17,6 +19,7 @@ module wattcore #(
     input  logic        irq_soft,
     input  logic        irq_timer,
     input  logic        irq_ext,
+    input  logic [63:0] mtime,       // read through the time CSR
 
     // One outstanding access; valid is held until ready.
     output logic        mem_valid,
@@ -26,8 +29,10 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW} state_t;
-    state_t state;
+    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK} state_t;
+    state_t state, ret;            // ret: state to resume after a page walk
+    state_t acting;                // the state whose access is being served
+    assign acting = (state == WALK) ? ret : state;
 
     logic [63:0] pc;
     logic [31:0] ir;
@@ -211,40 +216,121 @@ module wattcore #(
         endcase
     end
 
-    // Instruction cache.
+    // ------------------------------------------------------- address translation
+    logic [1:0]  priv;                  // 0 = user, 1 = supervisor, 3 = machine
+    logic        sie_bit, mie_bit, spie_bit, mpie_bit, spp, mprv, sum, mxr, tvm, tw, tsr;
+    logic [1:0]  mpp;
+    logic [63:0] satp;
+
+    wire fetching  = acting == FETCH || acting == FETCH2;
+    wire accessing = fetching || acting == MEM || acting == AMOW;
+    // An instruction that straddles two 8-byte words takes a second fetch.
+    wire [63:0] fetch_addr = (acting == FETCH2) ? pc + 64'd2 : pc;
+    wire [63:0] va = fetching ? fetch_addr : ea;
+    wire need_write = is_store || is_sc || (is_amo && !is_lr);
+    wire [63:0] fault_cause = fetching ? 64'd12 : need_write ? 64'd15 : 64'd13;
+
+    wire [1:0] acc_priv  = (!fetching && mprv) ? mpp : priv;
+    wire       translate = satp[63:60] == 4'd8 && acc_priv != 2'd3;
+    wire       canonical = va[63:39] == {25{va[38]}};
+
+    localparam int TLB = 16;
+    logic [TLB-1:0] tlb_valid;
+    logic [26:0]    tlb_vpn   [TLB];
+    logic [43:0]    tlb_ppn   [TLB];
+    logic [7:0]     tlb_flags [TLB];    // D A G U X W R V
+    logic [1:0]     tlb_level [TLB];    // 0 = 4 KB, 1 = 2 MB, 2 = 1 GB
+    logic [3:0]     tlb_next;
+
+    logic        hit;
+    logic [7:0]  hit_flags;
+    logic [55:0] hit_pa;
+    always_comb begin
+        hit       = 1'b0;
+        hit_flags = '0;
+        hit_pa    = '0;
+        for (int i = 0; i < TLB; i++) begin
+            if (tlb_valid[i] && tlb_vpn[i][26:18] == va[38:30] &&
+                (tlb_level[i] == 2 || tlb_vpn[i][17:9] == va[29:21]) &&
+                (tlb_level[i] != 0 || tlb_vpn[i][8:0] == va[20:12])) begin
+                hit       = 1'b1;
+                hit_flags = tlb_flags[i];
+                case (tlb_level[i])
+                    2'd2:    hit_pa = {tlb_ppn[i][43:18], va[29:0]};
+                    2'd1:    hit_pa = {tlb_ppn[i][43:9], va[20:0]};
+                    default: hit_pa = {tlb_ppn[i], va[11:0]};
+                endcase
+            end
+        end
+    end
+
+    wire f_r = hit_flags[1], f_w = hit_flags[2], f_x = hit_flags[3];
+    wire f_u = hit_flags[4], f_a = hit_flags[6], f_d = hit_flags[7];
+    wire user_ok = (acc_priv == 2'd0) ? f_u : (!f_u || (sum && !fetching));
+    wire kind_ok = fetching ? f_x : need_write ? (f_w && f_d) : (f_r || (mxr && f_x));
+    wire perm    = user_ok && kind_ok && f_a;
+
+    wire [63:0] pa        = translate ? {8'b0, hit_pa} : va;
+    wire        tx_ok     = !translate || (canonical && hit && perm);
+    wire        live      = state != WALK && accessing;
+    wire        hit_fault = live && translate && (!canonical || (hit && !perm));
+    wire        need_walk = live && translate && canonical && !hit;
+
+    // Page table walk.
+    logic [55:0] walk_addr;
+    logic [1:0]  walk_level;
+    wire [63:0]  pte = mem_rdata;
+    wire         pte_bad  = !pte[0] || (!pte[1] && pte[2]) || pte[63:54] != 0;
+    wire         pte_leaf = pte[1] || pte[3];
+    wire         leaf_ok  = walk_level == 0 ||
+                            (walk_level == 1 && pte[18:10] == 0) ||
+                            (walk_level == 2 && pte[27:10] == 0);
+    wire         walk_fault = state == WALK && mem_ready &&
+                              (pte_bad || (pte_leaf && !leaf_ok) ||
+                               (!pte_leaf && (walk_level == 0 || pte[4] || pte[6] || pte[7])));
+    wire [8:0]   next_vpn = (walk_level == 2) ? va[29:21] : va[20:12];
+
+    // ------------------------------------------------------- instruction cache
+    // Physically indexed and tagged, DRAM only.
     localparam int IDX = $clog2(ICACHE_LINES);
     logic [63:0]             ic_data  [ICACHE_LINES];
     logic [28-IDX-1:0]       ic_tag   [ICACHE_LINES];
     logic [ICACHE_LINES-1:0] ic_valid;
-    // An instruction that straddles two 8-byte words takes a second fetch.
-    wire [63:0]        fetch_addr = (state == FETCH2) ? pc + 64'd2 : pc;
-    wire [IDX-1:0]     ic_idx = fetch_addr[3 +: IDX];
-    wire               cacheable = ICACHE && fetch_addr[63:31] == 33'd1;
-    wire [28-IDX-1:0]  pc_tag = fetch_addr[30:3+IDX];
-    wire               ic_hit = cacheable && ic_valid[ic_idx] && ic_tag[ic_idx] == pc_tag;
+    wire [IDX-1:0]     ic_idx = pa[3 +: IDX];
+    wire               cacheable = ICACHE && pa[63:31] == 33'd1;
+    wire [28-IDX-1:0]  pa_tag = pa[30:3+IDX];
+    wire               ic_hit = tx_ok && cacheable && ic_valid[ic_idx] && ic_tag[ic_idx] == pa_tag;
     wire [63:0]        fetch_word = ic_hit ? ic_data[ic_idx] : mem_rdata;
 
     wire [31:0] window = 32'(fetch_word >> {fetch_addr[2:1], 4'b0000});
     wire        is_short = window[1:0] != 2'b11;
     wire [31:0] expanded;
     wattcore_decompress u_decompress (.c(window[15:0]), .out(expanded));
-    wire        fetching = state == FETCH || state == FETCH2;
-    wire        fetch_ok = fetching && (ic_hit || mem_ready);
+    wire        fetch_ok = state != WALK && fetching && tx_ok && (ic_hit || mem_ready);
 
     wire sc_fail = is_sc && !sc_ok;
     wire store_now = (state == MEM && (is_store || is_sc)) || state == AMOW;
 
     wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
 
-    assign mem_valid = (fetching && !ic_hit) || state == MEM || state == AMOW;
-    assign mem_addr  = fetching ? fetch_addr : ea;
+    assign mem_valid = state == WALK || (live && tx_ok && !(fetching && ic_hit));
+    assign mem_addr  = (state == WALK) ? {8'b0, walk_addr} : pa;
     assign mem_wdata = (state == AMOW ? amo_new : b) << {ea[2:0], 3'b000};
     assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
 
     // ------------------------------------------------------------------ CSRs
-    logic        machine;                 // 1 = M mode, 0 = U mode
-    logic        mie_bit, mpie_bit, mpp_m;
+    logic        seip, stip, ssip;
     logic [63:0] mtvec, mscratch, mepc, mcause, mtval, mie, mcycle, minstret;
+    logic [63:0] stvec, sscratch, sepc, scause, stval, medeleg, mideleg;
+    logic [2:0]  mcounteren, scounteren;
+
+    wire [63:0] mip = {52'b0, irq_ext, 1'b0, seip, 1'b0, irq_timer, 1'b0, stip, 1'b0,
+                       irq_soft, 1'b0, ssip, 1'b0};
+    wire [63:0] mstatus = {28'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 4'b0, mpp,
+                           2'b0, spp, mpie_bit, 1'b0, spie_bit, 1'b0, mie_bit, 1'b0,
+                           sie_bit, 1'b0};
+    // The supervisor's view: SIE, SPIE, SPP, SUM, MXR and UXL.
+    wire [63:0] sstatus = mstatus & 64'h0000_0003_000C_0122;
 
     wire [11:0] csr = ir[31:20];
     logic [63:0] csr_rd;
@@ -252,16 +338,30 @@ module wattcore #(
     always_comb begin
         csr_exists = 1'b1;
         case (csr)
-            12'h300: csr_rd = {51'b0, {2{mpp_m}}, 3'b0, mpie_bit, 3'b0, mie_bit, 3'b0};
-            12'h301: csr_rd = 64'h8000_0000_0010_1105;          // RV64IMACU
+            12'h100: csr_rd = sstatus;
+            12'h104: csr_rd = mie & mideleg;
+            12'h105: csr_rd = stvec;
+            12'h106: csr_rd = {61'b0, scounteren};
+            12'h140: csr_rd = sscratch;
+            12'h141: csr_rd = sepc;
+            12'h142: csr_rd = scause;
+            12'h143: csr_rd = stval;
+            12'h144: csr_rd = mip & mideleg;
+            12'h180: csr_rd = satp;
+            12'h300: csr_rd = mstatus;
+            12'h301: csr_rd = 64'h8000_0000_0014_1105;          // RV64IMACSU
+            12'h302: csr_rd = medeleg;
+            12'h303: csr_rd = mideleg;
             12'h304: csr_rd = mie;
             12'h305: csr_rd = mtvec;
+            12'h306: csr_rd = {61'b0, mcounteren};
             12'h340: csr_rd = mscratch;
             12'h341: csr_rd = mepc;
             12'h342: csr_rd = mcause;
             12'h343: csr_rd = mtval;
             12'h344: csr_rd = mip;
             12'hB00, 12'hC00: csr_rd = mcycle;
+            12'hC01: csr_rd = mtime;
             12'hB02, 12'hC02: csr_rd = minstret;
             12'hF11, 12'hF12, 12'hF13, 12'hF14: csr_rd = 64'b0; // IDs, mhartid
             default: begin
@@ -277,21 +377,31 @@ module wattcore #(
     wire [63:0] csr_wd    = f3[1:0] == 2'b01 ? csr_src
                           : f3[1:0] == 2'b10 ? csr_rd | csr_src
                           : csr_rd & ~csr_src;
-    // User mode may only read the two user counters.
-    wire csr_allowed = machine || csr[11:8] == 4'hC;
-    wire csr_legal   = csr_exists && csr_allowed && !(csr_write && csr[11:10] == 2'b11);
+    // Privilege, read-only space, TVM and the counter enables.
+    wire is_counter = csr[11:2] == 10'b1100_0000_00 && csr[1:0] != 2'b11;
+    wire counter_ok = priv == 2'd3 ||
+                      (mcounteren[csr[1:0]] && (priv == 2'd1 || scounteren[csr[1:0]]));
+    wire csr_legal  = csr_exists && priv >= csr[9:8] &&
+                      !(csr_write && csr[11:10] == 2'b11) &&
+                      !(csr == 12'h180 && priv == 2'd1 && tvm) &&
+                      (!is_counter || counter_ok);
 
     wire is_ecall  = ir == 32'h0000_0073;
     wire is_ebreak = ir == 32'h0010_0073;
-    wire is_mret   = ir == 32'h3020_0073 && machine;
-    wire is_wfi    = ir == 32'h1050_0073 && machine;
+    wire is_mret   = ir == 32'h3020_0073 && priv == 2'd3;
+    wire is_sret   = ir == 32'h1020_0073 && (priv == 2'd3 || (priv == 2'd1 && !tsr));
+    wire is_wfi    = ir == 32'h1050_0073 && (priv == 2'd3 || (priv == 2'd1 && !tw));
+    wire is_sfence = is_system && f3 == 0 && f7 == 7'b0001001 && rd == 0 &&
+                     (priv == 2'd3 || (priv == 2'd1 && !tvm));
 
     // ------------------------------------------------------------ interrupts
-    wire [63:0] mip = {52'b0, irq_ext, 3'b0, irq_timer, 3'b0, irq_soft, 3'b0};
     wire [63:0] pending = mip & mie;
-    // Taken between instructions; always enabled while in user mode.
-    wire        irq_take = pending != 0 && (mie_bit || !machine);
-    wire [5:0]  irq_num  = pending[11] ? 6'd11 : pending[3] ? 6'd3 : 6'd7;
+    wire [63:0] m_pend  = (priv != 2'd3 || mie_bit) ? pending & ~mideleg : 64'b0;
+    wire [63:0] s_pend  = (priv == 2'd0 || (priv == 2'd1 && sie_bit)) ? pending & mideleg : 64'b0;
+    wire [63:0] irqs    = (m_pend != 0) ? m_pend : s_pend;
+    wire        irq_take = irqs != 0;   // taken between instructions
+    wire [5:0]  irq_num  = irqs[11] ? 6'd11 : irqs[3] ? 6'd3 : irqs[7] ? 6'd7
+                         : irqs[9] ? 6'd9 : irqs[1] ? 6'd1 : 6'd5;
 
     // ----------------------------------------------------------------- traps
     logic        trap;
@@ -300,11 +410,13 @@ module wattcore #(
         trap  = 1'b0;
         cause = 64'd2;                 // illegal instruction
         tval  = ir_short ? {48'b0, ir_raw} : {32'b0, ir};
-        if (state == EXEC) begin
+        if (hit_fault || walk_fault) begin
+            trap = 1'b1; cause = fault_cause; tval = va;
+        end else if (state == EXEC) begin
             if (irq_take) begin
                 trap = 1'b1; cause = {1'b1, 57'b0, irq_num}; tval = 0;
             end else if (is_ecall) begin
-                trap = 1'b1; cause = machine ? 64'd11 : 64'd8; tval = 0;
+                trap = 1'b1; cause = 64'd8 + {62'b0, priv}; tval = 0;
             end else if (is_ebreak) begin
                 trap = 1'b1; cause = 64'd3; tval = pc;
             end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal))
@@ -315,7 +427,7 @@ module wattcore #(
                            ((is_load || is_store) && mem_legal) ||
                            (is_amo && amo_legal) ||
                            (is_alu && alu_legal) || is_mul || is_divrem ||
-                           (is_csr && csr_legal) || is_mret || is_wfi)) begin
+                           (is_csr && csr_legal) || is_mret || is_sret || is_wfi || is_sfence)) begin
                 trap = 1'b1;
             end
         end
@@ -336,7 +448,7 @@ module wattcore #(
                 wval = 64'd1;
             end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem) begin
                 done = 1'b1;
-                wen  = !(is_branch || is_fence || is_mret || is_wfi);
+                wen  = !(is_branch || is_fence || is_mret || is_sret || is_wfi || is_sfence);
                 wval = is_lui ? imm_u
                      : is_auipc ? pc + imm_u
                      : (is_jal || is_jalr) ? pc_next
@@ -344,12 +456,12 @@ module wattcore #(
                      : is_csr ? csr_rd
                      : alu;
             end
-            MEM: if (mem_ready && (!is_amo || is_lr || is_sc)) begin
+            MEM: if (mem_valid && mem_ready && (!is_amo || is_lr || is_sc)) begin
                 done = 1'b1;
                 wen  = is_load || is_amo;
                 wval = is_sc ? 64'd0 : load_val;
             end
-            AMOW: if (mem_ready) begin
+            AMOW: if (mem_valid && mem_ready) begin
                 done = 1'b1;
                 wen  = 1'b1;
                 wval = amo_old;
@@ -367,24 +479,30 @@ module wattcore #(
         if (wen && rd != 0) regs[rd] <= wval;
     end
 
+    // Where a trap goes, and the handler address (vectored mode is for interrupts).
+    wire        deleg = priv != 2'd3 &&
+                        (cause[63] ? mideleg[cause[5:0]] : medeleg[cause[5:0]]);
+    wire [63:0] tvec  = deleg ? stvec : mtvec;
+    wire [63:0] handler = {tvec[63:2], 2'b00} +
+                          ((tvec[0] && cause[63]) ? {cause[61:0], 2'b00} : 64'd0);
+    wire page_fault = hit_fault || walk_fault;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state    <= FETCH;
-            pc       <= RESET_PC;
-            machine  <= 1'b1;
-            mie_bit  <= 1'b0;
-            mpie_bit <= 1'b0;
-            mpp_m    <= 1'b0;
-            mtvec    <= '0;
-            mscratch <= '0;
-            mepc     <= '0;
-            mcause   <= '0;
-            mtval    <= '0;
-            mie      <= '0;
-            mcycle   <= '0;
-            minstret <= '0;
+            state <= FETCH;
+            ret   <= FETCH;
+            pc    <= RESET_PC;
+            priv  <= 2'd3;
+            {sie_bit, mie_bit, spie_bit, mpie_bit, spp, mprv, sum, mxr, tvm, tw, tsr} <= '0;
+            mpp <= 2'd0;
+            {seip, stip, ssip} <= '0;
+            {mtvec, mscratch, mepc, mcause, mtval, mie, mcycle, minstret} <= '0;
+            {stvec, sscratch, sepc, scause, stval, medeleg, mideleg, satp} <= '0;
+            {mcounteren, scounteren} <= '0;
             res_valid <= 1'b0;
-            ic_valid <= '0;
+            ic_valid  <= '0;
+            tlb_valid <= '0;
+            tlb_next  <= '0;
         end else begin
             mcycle <= mcycle + 1'b1;
 
@@ -392,7 +510,7 @@ module wattcore #(
                 FETCH, FETCH2: if (fetch_ok) begin
                     if (!ic_hit && cacheable) begin
                         ic_data[ic_idx]  <= mem_rdata;
-                        ic_tag[ic_idx]   <= pc_tag;
+                        ic_tag[ic_idx]   <= pa_tag;
                         ic_valid[ic_idx] <= 1'b1;
                     end
                     if (state == FETCH2) begin
@@ -411,6 +529,7 @@ module wattcore #(
                 end
                 EXEC: if (!trap) begin
                     if (is_fence && f3[0]) ic_valid <= '0;
+                    if (is_sfence) tlb_valid <= '0;
                     if (is_load || is_store || (is_amo && !sc_fail)) state <= MEM;
                     else if (is_divrem) begin
                         state   <= DIV;
@@ -427,7 +546,7 @@ module wattcore #(
                     d_rem   <= d_diff[64] ? d_shift[63:0] : d_diff[63:0];
                     d_quot  <= {d_quot[62:0], !d_diff[64]};
                 end
-                MEM: if (mem_ready) begin
+                MEM: if (mem_valid && mem_ready) begin
                     if (is_lr) begin
                         res_valid <= 1'b1;
                         res_addr  <= ea;
@@ -436,53 +555,117 @@ module wattcore #(
                         state   <= AMOW;
                     end
                 end
+                WALK: if (mem_ready && !walk_fault) begin
+                    if (pte_leaf) begin
+                        tlb_valid[tlb_next] <= 1'b1;
+                        tlb_vpn[tlb_next]   <= va[38:12];
+                        tlb_ppn[tlb_next]   <= pte[53:10];
+                        tlb_flags[tlb_next] <= pte[7:0];
+                        tlb_level[tlb_next] <= walk_level;
+                        tlb_next            <= tlb_next + 1'b1;
+                        state               <= ret;
+                    end else begin
+                        walk_addr  <= {pte[53:10], next_vpn, 3'b000};
+                        walk_level <= walk_level - 1'b1;
+                    end
+                end
                 default: ;
             endcase
+
+            if (need_walk) begin
+                state      <= WALK;
+                ret        <= state;
+                walk_addr  <= {satp[43:0], va[38:30], 3'b000};
+                walk_level <= 2'd2;
+            end
 
             if (done) begin
                 if (is_sc) res_valid <= 1'b0;
                 state    <= FETCH;
-                pc       <= is_mret ? mepc : target;
+                pc       <= is_mret ? mepc : is_sret ? sepc : target;
                 minstret <= minstret + 1'b1;
-                if (is_mret) begin
+                if (state == EXEC && is_mret) begin
                     mie_bit  <= mpie_bit;
                     mpie_bit <= 1'b1;
-                    machine  <= mpp_m;
-                    mpp_m    <= 1'b0;
+                    priv     <= mpp;
+                    mpp      <= 2'd0;
+                    if (mpp != 2'd3) mprv <= 1'b0;
+                end
+                if (state == EXEC && is_sret) begin
+                    sie_bit  <= spie_bit;
+                    spie_bit <= 1'b1;
+                    priv     <= {1'b0, spp};
+                    spp      <= 1'b0;
+                    mprv     <= 1'b0;
                 end
                 if (state == EXEC && is_csr && csr_write) begin
                     case (csr)
-                        12'h300: begin
-                            mie_bit  <= csr_wd[3];
-                            mpie_bit <= csr_wd[7];
-                            mpp_m    <= csr_wd[12:11] == 2'b11;
+                        12'h100: begin
+                            {mxr, sum} <= csr_wd[19:18];
+                            spp        <= csr_wd[8];
+                            spie_bit   <= csr_wd[5];
+                            sie_bit    <= csr_wd[1];
                         end
-                        12'h304: mie      <= csr_wd & 64'h888;
-                        12'h305: mtvec    <= {csr_wd[63:2], 1'b0, csr_wd[0]};
-                        12'h340: mscratch <= csr_wd;
-                        12'h341: mepc     <= {csr_wd[63:1], 1'b0};
-                        12'h342: mcause   <= csr_wd;
-                        12'h343: mtval    <= csr_wd;
-                        12'hB00: mcycle   <= csr_wd;
-                        12'hB02: minstret <= csr_wd;
+                        12'h104: mie        <= (mie & ~mideleg) | (csr_wd & mideleg);
+                        12'h105: stvec      <= {csr_wd[63:2], 1'b0, csr_wd[0]};
+                        12'h106: scounteren <= csr_wd[2:0];
+                        12'h140: sscratch   <= csr_wd;
+                        12'h141: sepc       <= {csr_wd[63:1], 1'b0};
+                        12'h142: scause     <= csr_wd;
+                        12'h143: stval      <= csr_wd;
+                        12'h144: if (mideleg[1]) ssip <= csr_wd[1];
+                        12'h180: if (csr_wd[63:60] == 4'd0 || csr_wd[63:60] == 4'd8) begin
+                            satp      <= csr_wd;
+                            tlb_valid <= '0;
+                        end
+                        12'h300: begin
+                            {tsr, tw, tvm, mxr, sum, mprv} <= csr_wd[22:17];
+                            mpp      <= csr_wd[12:11] == 2'b10 ? 2'd0 : csr_wd[12:11];
+                            spp      <= csr_wd[8];
+                            mpie_bit <= csr_wd[7];
+                            spie_bit <= csr_wd[5];
+                            mie_bit  <= csr_wd[3];
+                            sie_bit  <= csr_wd[1];
+                        end
+                        12'h302: medeleg    <= csr_wd & 64'hB3FF;
+                        12'h303: mideleg    <= csr_wd & 64'h222;
+                        12'h304: mie        <= csr_wd & 64'hAAA;
+                        12'h305: mtvec      <= {csr_wd[63:2], 1'b0, csr_wd[0]};
+                        12'h306: mcounteren <= csr_wd[2:0];
+                        12'h340: mscratch   <= csr_wd;
+                        12'h341: mepc       <= {csr_wd[63:1], 1'b0};
+                        12'h342: mcause     <= csr_wd;
+                        12'h343: mtval      <= csr_wd;
+                        12'h344: {seip, stip, ssip} <= {csr_wd[9], csr_wd[5], csr_wd[1]};
+                        12'hB00: mcycle     <= csr_wd;
+                        12'hB02: minstret   <= csr_wd;
                         default: ;
                     endcase
                 end
             end
 
             if (trap) begin
-                state    <= FETCH;
-                // Vectored mode offsets interrupts only.
-                pc       <= {mtvec[63:2], 2'b00} +
-                            ((mtvec[0] && cause[63]) ? {cause[61:0], 2'b00} : 64'd0);
-                mepc     <= pc;
-                mcause   <= cause;
-                mtval    <= tval;
-                mpie_bit <= mie_bit;
-                mie_bit  <= 1'b0;
-                mpp_m    <= machine;
-                machine  <= 1'b1;
+                state     <= FETCH;
+                pc        <= handler;
                 res_valid <= 1'b0;
+                if (page_fault) tlb_valid <= '0;   // never keep a faulting entry
+                if (deleg) begin
+                    sepc     <= pc;
+                    scause   <= cause;
+                    stval    <= tval;
+                    spie_bit <= sie_bit;
+                    sie_bit  <= 1'b0;
+                    spp      <= priv[0];
+                    priv     <= 2'd1;
+                end else begin
+                    mepc     <= pc;
+                    mcause   <= cause;
+                    mtval    <= tval;
+                    mpie_bit <= mie_bit;
+                    mie_bit  <= 1'b0;
+                    mpp      <= priv;
+                    priv     <= 2'd3;
+                end
             end
         end
     end

@@ -296,15 +296,16 @@ cd ../qemu
 ## 🧪 What runs today
 
 `hw/rtl/soc/wattstone_soc.sv` is a simulated SoC built around **Wattcore**
-(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64IMAC core with an instruction cache and interrupts.
+(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64IMAC core with supervisor mode, Sv39 virtual memory, an instruction
+cache and interrupts.
 It shares memory through the system level cache with tiny-gpu, a small INT8
 matrix NPU and a systolic-array TPU.
 With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
 `make -C hw/sim test RISCV_TESTS=/path/to/riscv-tests`.
 See [docs/TESTING.md](docs/TESTING.md).
 
-Linux does not boot yet. Wattcore still needs
-supervisor mode and virtual memory. The other blocks described above
+Linux does not boot yet: the platform still needs a standard UART and interrupt
+controller, firmware (OpenSBI), a device tree and far more memory in simulation. The other blocks described above
 are design goals.
 
 ---
