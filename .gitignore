@@ -1,2 +1,9 @@
 __pycache__/
 obj_dir/
+obj_*/
+firmware.elf
+firmware.bin
+firmware.hex
+*.elf
+firmware*.bin
+firmware*.hex

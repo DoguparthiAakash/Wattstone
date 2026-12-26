@@ -41,6 +41,8 @@ module controller #(
         READ_RELAYING = 3'b100,
         WRITE_RELAYING = 3'b101;
 
+    reg picked;
+
     // Keep track of state for each channel and which jobs each channel is handling
     reg [2:0] controller_state [NUM_CHANNELS-1:0];
     reg [$clog2(NUM_CONSUMERS)-1:0] current_consumer [NUM_CHANNELS-1:0]; // Which consumer is each channel currently serving
@@ -49,18 +51,18 @@ module controller #(
     always @(posedge clk) begin
         if (reset) begin 
             mem_read_valid <= 0;
-            mem_read_address <= 0;
+            mem_read_address <= '{default: '0};
 
             mem_write_valid <= 0;
-            mem_write_address <= 0;
-            mem_write_data <= 0;
+            mem_write_address <= '{default: '0};
+            mem_write_data <= '{default: '0};
 
             consumer_read_ready <= 0;
-            consumer_read_data <= 0;
+            consumer_read_data <= '{default: '0};
             consumer_write_ready <= 0;
 
-            current_consumer <= 0;
-            controller_state <= 0;
+            current_consumer <= '{default: '0};
+            controller_state <= '{default: '0};
 
             channel_serving_consumer = 0;
         end else begin 
@@ -69,18 +71,18 @@ module controller #(
                 case (controller_state[i])
                     IDLE: begin
                         // While this channel is idle, cycle through consumers looking for one with a pending request
+                        picked = 1'b0; // one request per idle channel
                         for (int j = 0; j < NUM_CONSUMERS; j = j + 1) begin 
-                            if (consumer_read_valid[j] && !channel_serving_consumer[j]) begin 
+                            if (!picked && consumer_read_valid[j] && !channel_serving_consumer[j]) begin
+                                picked = 1'b1; 
                                 channel_serving_consumer[j] = 1;
                                 current_consumer[i] <= j;
 
                                 mem_read_valid[i] <= 1;
                                 mem_read_address[i] <= consumer_read_address[j];
                                 controller_state[i] <= READ_WAITING;
-
-                                // Once we find a pending request, pick it up with this channel and stop looking for requests
-                                break;
-                            end else if (consumer_write_valid[j] && !channel_serving_consumer[j]) begin 
+                            end else if (!picked && consumer_write_valid[j] && !channel_serving_consumer[j]) begin
+                                picked = 1'b1; 
                                 channel_serving_consumer[j] = 1;
                                 current_consumer[i] <= j;
 
@@ -88,9 +90,6 @@ module controller #(
                                 mem_write_address[i] <= consumer_write_address[j];
                                 mem_write_data[i] <= consumer_write_data[j];
                                 controller_state[i] <= WRITE_WAITING;
-
-                                // Once we find a pending request, pick it up with this channel and stop looking for requests
-                                break;
                             end
                         end
                     end
