@@ -16,6 +16,18 @@
 
 #define N 8
 
+#define TPU_CTRL    REG(0x60000000u)
+#define TPU_STATUS  REG(0x60000004u)
+#define TPU_A       REG(0x60000008u)
+#define TPU_B       REG(0x6000000Cu)
+#define TPU_C       REG(0x60000010u)
+#define TPU_TILES   REG(0x60000014u)
+#define TILES       4
+
+static volatile int8_t  ta[64 * TILES] __attribute__((aligned(32)));
+static volatile int8_t  tb[64 * TILES] __attribute__((aligned(32)));
+static volatile int32_t tc[64] __attribute__((aligned(32)));
+
 static volatile int8_t  ma[64] __attribute__((aligned(32)));
 static volatile int8_t  mb[64] __attribute__((aligned(32)));
 static volatile int32_t mc[64] __attribute__((aligned(32)));
@@ -88,6 +100,43 @@ static void print(const char *s)
     while (*s) CONSOLE = (uint32_t)*s++;
 }
 
+/* 8x32 by 32x8 product on the TPU while the NPU runs, both checked on the CPU. */
+static int tpu_test(void)
+{
+    int8_t v = 5;
+    for (unsigned i = 0; i < 64 * TILES; i++) {
+        ta[i] = v;          v = (int8_t)(v + 53);
+        tb[i] = v;          v = (int8_t)(v + 29);
+    }
+    ta[0] = -128;
+    tb[0] = -128;
+
+    TPU_A = (uint32_t)(uintptr_t)ta;
+    TPU_B = (uint32_t)(uintptr_t)tb;
+    TPU_C = (uint32_t)(uintptr_t)tc;
+    TPU_TILES = TILES;
+    TPU_CTRL = 1;
+    NPU_CTRL = 1;           /* reruns the last NPU job at the same time */
+
+    unsigned tries = 100000;
+    while (!(TPU_STATUS & 1) || !(NPU_STATUS & 1))
+        if (--tries == 0) return 7;
+    if ((TPU_STATUS | NPU_STATUS) & 2) return 8;
+
+    for (unsigned r = 0; r < 8; r++)
+        for (unsigned c = 0; c < 8; c++) {
+            int32_t want = 0, npu = 0;
+            for (unsigned t = 0; t < TILES; t++)
+                for (unsigned k = 0; k < 8; k++)
+                    want += mul(ta[64 * t + 8 * r + k], tb[64 * t + 8 * k + c]);
+            for (unsigned k = 0; k < 8; k++)
+                npu += mul(ma[8 * r + k], mb[8 * k + c]);
+            if (tc[8 * r + c] != want) return 9;
+            if (mc[8 * r + c] != npu) return 10;
+        }
+    return 0;
+}
+
 int main(void)
 {
     print("Wattstone: RISC-V core running\n");
@@ -121,5 +170,9 @@ int main(void)
         if (err) return err;
     }
     print("Wattstone: NPU results verified\n");
+
+    int err = tpu_test();
+    if (err) return err;
+    print("Wattstone: TPU results verified\n");
     return 0;
 }

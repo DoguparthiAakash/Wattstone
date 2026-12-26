@@ -4,10 +4,12 @@
 // through the arbiter and system level cache, and drives the GPU over MMIO.
 //   0x1000_0000 test/console registers (exposed as io_*)
 //   0x3000_0000 GPU
+//   0x6000_0000 TPU
 //   0x5000_0000 NPU
 //   0x8000_0000 DRAM (CPU reset address)
-// Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = free.
+// Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
 module wattstone_soc #(
+    parameter bit ICACHE = 1,
     parameter SETS = 256,
     parameter WAYS = 4
 )(
@@ -80,7 +82,7 @@ module wattstone_soc #(
     logic [63:0] mem_addr, mem_wdata, mem_rdata;
     logic [7:0]  mem_wstrb;
 
-    wattcore u_cpu (
+    wattcore #(.ICACHE(ICACHE)) u_cpu (
         .clk, .rst_n, .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
     );
 
@@ -91,6 +93,7 @@ module wattstone_soc #(
     wire is_dram = mem_addr[31] && mem_addr[63:32] == 0;
     wire is_gpu  = mem_addr[31:24] == 8'h30;
     wire is_npu  = mem_addr[31:24] == 8'h50;
+    wire is_tpu  = mem_addr[31:24] == 8'h60;
     wire is_io   = mem_addr[31:16] == 16'h1000;
     wire is_wr   = mem_wstrb != 8'b0;
 
@@ -131,6 +134,23 @@ module wattstone_soc #(
         .m_rvalid(s_rvalid[2]), .m_rready(n_rready)
     );
 
+    logic [31:0]  tpu_rdata;
+    logic [31:0]  t_awaddr, t_araddr;
+    logic [255:0] t_wdata;
+    logic [7:0]   t_awlen, t_arlen;
+    logic         t_awvalid, t_wvalid, t_wlast, t_bready, t_arvalid, t_rready;
+
+    wattstone_tpu u_tpu (
+        .clk(clk), .rst_n(rst_n), .sel(periph && is_tpu), .we(is_wr),
+        .addr(mem_addr[15:0]), .wdata(preg_wdata), .rdata(tpu_rdata),
+        .m_awaddr(t_awaddr), .m_awlen(t_awlen), .m_awvalid(t_awvalid), .m_awready(s_awready[3]),
+        .m_wdata(t_wdata), .m_wlast(t_wlast), .m_wvalid(t_wvalid), .m_wready(s_wready[3]),
+        .m_bresp(s_bresp[3]), .m_bvalid(s_bvalid[3]), .m_bready(t_bready),
+        .m_araddr(t_araddr), .m_arlen(t_arlen), .m_arvalid(t_arvalid), .m_arready(s_arready[3]),
+        .m_rdata(s_rdata[3]), .m_rresp(s_rresp[3]), .m_rlast(s_rlast[3]),
+        .m_rvalid(s_rvalid[3]), .m_rready(t_rready)
+    );
+
     assign io_we    = periph && is_io && is_wr;
     assign io_addr  = mem_addr[15:0];
     assign io_wdata = preg_wdata;
@@ -141,7 +161,7 @@ module wattstone_soc #(
             periph_rdata_q <= '0;
         end else begin
             mem_ready_q    <= periph;
-            periph_rdata_q <= is_gpu ? gpu_rdata : is_npu ? npu_rdata : 32'b0;
+            periph_rdata_q <= is_gpu ? gpu_rdata : is_npu ? npu_rdata : is_tpu ? tpu_rdata : 32'b0;
         end
     end
 
@@ -220,6 +240,25 @@ module wattstone_soc #(
         s_arburst[2] = 2'b01;
         s_arvalid[2] = n_arvalid;
         s_rready[2]  = n_rready;
+
+        s_awid[3]    = 4'd3;
+        s_awaddr[3]  = t_awaddr;
+        s_awlen[3]   = t_awlen;
+        s_awsize[3]  = 3'd5;
+        s_awburst[3] = 2'b01;
+        s_awvalid[3] = t_awvalid;
+        s_wdata[3]   = t_wdata;
+        s_wstrb[3]   = '1;
+        s_wlast[3]   = t_wlast;
+        s_wvalid[3]  = t_wvalid;
+        s_bready[3]  = t_bready;
+        s_arid[3]    = 4'd3;
+        s_araddr[3]  = t_araddr;
+        s_arlen[3]   = t_arlen;
+        s_arsize[3]  = 3'd5;
+        s_arburst[3] = 2'b01;
+        s_arvalid[3] = t_arvalid;
+        s_rready[3]  = t_rready;
     end
 
     wattstone_uncore #(.SETS(SETS), .WAYS(WAYS)) u_uncore (

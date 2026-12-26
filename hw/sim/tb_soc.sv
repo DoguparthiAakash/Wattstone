@@ -1,7 +1,9 @@
 `timescale 1ns / 1ps
 
 // Boots compiled RISC-V code on wattstone_soc and waits for its exit code.
-module tb_soc;
+module tb_soc #(parameter bit ICACHE = 1);
+    longint cycles = 0;
+    always @(posedge clk) if (rst_n) cycles <= cycles + 1;
     logic clk = 0, rst_n = 0, io_we;
     logic [15:0] io_addr;
     logic [31:0] io_wdata;
@@ -38,7 +40,7 @@ module tb_soc;
     logic  ddr_rready;
 
     // A deliberately tiny cache so code and data are evicted constantly.
-    wattstone_soc #(.SETS(4), .WAYS(2)) dut (
+    wattstone_soc #(.ICACHE(ICACHE), .SETS(4), .WAYS(2)) dut (
         .clk(clk), .rst_n(rst_n), .io_we(io_we),
         .io_addr(io_addr), .io_wdata(io_wdata), .ddr_awid(ddr_awid), .ddr_awaddr(ddr_awaddr), .ddr_awlen(ddr_awlen), .ddr_awsize(ddr_awsize), .ddr_awburst(ddr_awburst), .ddr_awvalid(ddr_awvalid), .ddr_awready(ddr_awready), .ddr_wdata(ddr_wdata), .ddr_wstrb(ddr_wstrb), .ddr_wlast(ddr_wlast), .ddr_wvalid(ddr_wvalid), .ddr_wready(ddr_wready), .ddr_bid(ddr_bid), .ddr_bresp(ddr_bresp), .ddr_bvalid(ddr_bvalid), .ddr_bready(ddr_bready), .ddr_arid(ddr_arid), .ddr_araddr(ddr_araddr), .ddr_arlen(ddr_arlen), .ddr_arsize(ddr_arsize), .ddr_arburst(ddr_arburst), .ddr_arvalid(ddr_arvalid), .ddr_arready(ddr_arready), .ddr_rid(ddr_rid), .ddr_rdata(ddr_rdata), .ddr_rresp(ddr_rresp), .ddr_rlast(ddr_rlast), .ddr_rvalid(ddr_rvalid), .ddr_rready(ddr_rready));
 
@@ -95,8 +97,9 @@ module tb_soc;
             if (gpu_reads != 16 || gpu_writes != 8)
                 $fatal(1, "FAIL: GPU made %0d reads, %0d writes", gpu_reads, gpu_writes);
             if (writebacks == 0) $fatal(1, "FAIL: no cache write-backs");
-            if (npu_beats != 24) $fatal(1, "FAIL: NPU wrote %0d beats", npu_beats);
+            if (npu_beats != 32) $fatal(1, "FAIL: NPU wrote %0d beats", npu_beats);
             $display("PASS npu_beats=%0d", npu_beats);
+            $display("CYCLES icache=%0d total=%0d", ICACHE, cycles);
             $display("PASS gpu_reads=%0d gpu_writes=%0d", gpu_reads, gpu_writes);
             $finish;
         end

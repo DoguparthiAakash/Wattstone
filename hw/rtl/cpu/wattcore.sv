@@ -1,12 +1,15 @@
 `timescale 1ns / 1ps
 
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
-// RV64IM, Zicsr, Zifencei, machine and user modes, synchronous traps.
-// Multi-cycle (not pipelined), no caches of its own.
-// Not yet implemented: interrupts, atomics, compressed instructions,
+// RV64IMA, Zicsr, Zifencei, machine and user modes, synchronous traps.
+// Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
+// so it needs no coherence with the accelerators.
+// Not yet implemented: interrupts, compressed instructions,
 // supervisor mode and virtual memory. Linux needs all of these.
 module wattcore #(
-    parameter logic [63:0] RESET_PC = 64'h8000_0000
+    parameter logic [63:0] RESET_PC = 64'h8000_0000,
+    parameter bit ICACHE = 1,        // 4 KB direct-mapped, DRAM only
+    parameter int ICACHE_LINES = 512 // 8-byte lines, power of two
 )(
     input  logic        clk,
     input  logic        rst_n,
@@ -19,7 +22,7 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, EXEC, MEM, DIV} state_t;
+    typedef enum logic [2:0] {FETCH, EXEC, MEM, DIV, AMOW} state_t;
     state_t state;
 
     logic [63:0] pc;
@@ -54,7 +57,12 @@ module wattcore #(
     wire is_opimmw = opcode == 7'b0011011;
     wire is_op     = opcode == 7'b0110011;
     wire is_opw    = opcode == 7'b0111011;
-    wire is_fence  = opcode == 7'b0001111 && f3[2:1] == 0;  // no caches: no-op
+    wire is_fence  = opcode == 7'b0001111 && f3[2:1] == 0;  // f3=1 is fence.i
+    wire is_amo    = opcode == 7'b0101111 && f3[2:1] == 2'b01;
+    wire [4:0] f5  = ir[31:27];
+    wire is_lr     = is_amo && f5 == 5'b00010;
+    wire is_sc     = is_amo && f5 == 5'b00011;
+    wire amo_legal = (is_lr && rs2 == 0) || is_sc || f5 == 5'b00001 || f5[1:0] == 2'b00;
     wire is_system = opcode == 7'b1110011;
 
     wire is_reg    = is_op || is_opw;
@@ -151,7 +159,7 @@ module wattcore #(
                        : pc4;
 
     // ------------------------------------------------------------ load/store
-    wire [63:0] ea = a + (is_store ? imm_s : imm_i);
+    wire [63:0] ea = a + (is_amo ? 64'd0 : is_store ? imm_s : imm_i);
     wire misaligned = (f3[1:0] == 2'b01 && ea[0]) ||
                       (f3[1:0] == 2'b10 && ea[1:0] != 0) ||
                       (f3[1:0] == 2'b11 && ea[2:0] != 0);
@@ -173,10 +181,49 @@ module wattcore #(
         endcase
     end
 
-    assign mem_valid = (state == FETCH && pc[1:0] == 0) || state == MEM;
+    // Reservation for load-reserved / store-conditional.
+    logic        res_valid;
+    logic [63:0] res_addr;
+    wire         sc_ok = res_valid && res_addr == ea;
+
+    // Read-modify-write: old value from memory, combined with rs2.
+    logic [63:0] amo_old;
+    wire [63:0]  amo_src = f3[0] ? b : {{32{b[31]}}, b[31:0]};
+    logic [63:0] amo_new;
+    always_comb begin
+        case (f5)
+            5'b00000: amo_new = amo_old + amo_src;
+            5'b00100: amo_new = amo_old ^ amo_src;
+            5'b01100: amo_new = amo_old & amo_src;
+            5'b01000: amo_new = amo_old | amo_src;
+            5'b10000: amo_new = $signed(amo_old) < $signed(amo_src) ? amo_old : amo_src;
+            5'b10100: amo_new = $signed(amo_old) > $signed(amo_src) ? amo_old : amo_src;
+            5'b11000: amo_new = amo_old < amo_src ? amo_old : amo_src;
+            5'b11100: amo_new = amo_old > amo_src ? amo_old : amo_src;
+            default:  amo_new = amo_src;                              // swap
+        endcase
+    end
+
+    // Instruction cache.
+    localparam int IDX = $clog2(ICACHE_LINES);
+    logic [63:0]             ic_data  [ICACHE_LINES];
+    logic [28-IDX-1:0]       ic_tag   [ICACHE_LINES];
+    logic [ICACHE_LINES-1:0] ic_valid;
+    wire [IDX-1:0]     ic_idx = pc[3 +: IDX];
+    wire               cacheable = ICACHE && pc[63:31] == 33'd1;
+    wire [28-IDX-1:0]  pc_tag = pc[30:3+IDX];
+    wire               ic_hit = cacheable && ic_valid[ic_idx] && ic_tag[ic_idx] == pc_tag;
+    wire [63:0]        fetch_word = ic_hit ? ic_data[ic_idx] : mem_rdata;
+
+    wire sc_fail = is_sc && !sc_ok;
+    wire store_now = (state == MEM && (is_store || is_sc)) || state == AMOW;
+
+    wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
+
+    assign mem_valid = (state == FETCH && pc[1:0] == 0 && !ic_hit) || state == MEM || state == AMOW;
     assign mem_addr  = (state == FETCH) ? pc : ea;
-    assign mem_wdata = b << {ea[2:0], 3'b000};
-    assign mem_wstrb = (state == MEM && is_store) ? size_mask << ea[2:0] : 8'h00;
+    assign mem_wdata = (state == AMOW ? amo_new : b) << {ea[2:0], 3'b000};
+    assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
 
     // ------------------------------------------------------------------ CSRs
     logic        machine;                 // 1 = M mode, 0 = U mode
@@ -190,7 +237,7 @@ module wattcore #(
         csr_exists = 1'b1;
         case (csr)
             12'h300: csr_rd = {51'b0, {2{mpp_m}}, 3'b0, mpie_bit, 3'b0, mie_bit, 3'b0};
-            12'h301: csr_rd = 64'h8000_0000_0010_1100;          // RV64IMU
+            12'h301: csr_rd = 64'h8000_0000_0010_1101;          // RV64IMAU
             12'h304: csr_rd = mie;
             12'h305: csr_rd = mtvec;
             12'h340: csr_rd = mscratch;
@@ -240,8 +287,10 @@ module wattcore #(
             end else if ((is_jal || is_jalr || (is_branch && branch_legal && taken))
                          && target[1:0] != 0) begin
                 trap = 1'b1; cause = 64'd0; tval = target;
-            end else if ((is_load || is_store) && mem_legal && misaligned) begin
-                trap = 1'b1; cause = is_store ? 64'd6 : 64'd4; tval = ea;
+            end else if ((((is_load || is_store) && mem_legal) ||
+                           (is_amo && amo_legal) || (is_amo && amo_legal))
+                         && misaligned) begin
+                trap = 1'b1; cause = (is_load || is_lr) ? 64'd4 : 64'd6; tval = ea;
             end else if (!(is_lui || is_auipc || is_jal || is_jalr || is_fence ||
                            (is_branch && branch_legal) ||
                            ((is_load || is_store) && mem_legal) ||
@@ -261,7 +310,11 @@ module wattcore #(
         wen  = 1'b0;
         wval = alu;
         case (state)
-            EXEC: if (!trap && !is_load && !is_store && !is_divrem) begin
+            EXEC: if (!trap && sc_fail) begin
+                done = 1'b1;
+                wen  = 1'b1;
+                wval = 64'd1;
+            end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem) begin
                 done = 1'b1;
                 wen  = !(is_branch || is_fence || is_mret || is_wfi);
                 wval = is_lui ? imm_u
@@ -271,10 +324,15 @@ module wattcore #(
                      : is_csr ? csr_rd
                      : alu;
             end
-            MEM: if (mem_ready) begin
+            MEM: if (mem_ready && (!is_amo || is_lr || is_sc)) begin
                 done = 1'b1;
-                wen  = is_load;
-                wval = load_val;
+                wen  = is_load || is_amo;
+                wval = is_sc ? 64'd0 : load_val;
+            end
+            AMOW: if (mem_ready) begin
+                done = 1'b1;
+                wen  = 1'b1;
+                wval = amo_old;
             end
             DIV: if (d_count == 0) begin
                 done = 1'b1;
@@ -305,16 +363,24 @@ module wattcore #(
             mie      <= '0;
             mcycle   <= '0;
             minstret <= '0;
+            res_valid <= 1'b0;
+            ic_valid <= '0;
         end else begin
             mcycle <= mcycle + 1'b1;
 
             case (state)
-                FETCH: if (pc[1:0] == 0 && mem_ready) begin
-                    ir    <= pc[2] ? mem_rdata[63:32] : mem_rdata[31:0];
+                FETCH: if (pc[1:0] == 0 && (ic_hit || mem_ready)) begin
+                    ir    <= pc[2] ? fetch_word[63:32] : fetch_word[31:0];
                     state <= EXEC;
+                    if (!ic_hit && cacheable) begin
+                        ic_data[ic_idx]  <= mem_rdata;
+                        ic_tag[ic_idx]   <= pc_tag;
+                        ic_valid[ic_idx] <= 1'b1;
+                    end
                 end
                 EXEC: if (!trap) begin
-                    if (is_load || is_store) state <= MEM;
+                    if (is_fence && f3[0]) ic_valid <= '0;
+                    if (is_load || is_store || (is_amo && !sc_fail)) state <= MEM;
                     else if (is_divrem) begin
                         state   <= DIV;
                         d_count <= 7'd64;
@@ -330,10 +396,20 @@ module wattcore #(
                     d_rem   <= d_diff[64] ? d_shift[63:0] : d_diff[63:0];
                     d_quot  <= {d_quot[62:0], !d_diff[64]};
                 end
+                MEM: if (mem_ready) begin
+                    if (is_lr) begin
+                        res_valid <= 1'b1;
+                        res_addr  <= ea;
+                    end else if (is_amo && !is_sc) begin
+                        amo_old <= load_val_amo;
+                        state   <= AMOW;
+                    end
+                end
                 default: ;
             endcase
 
             if (done) begin
+                if (is_sc) res_valid <= 1'b0;
                 state    <= FETCH;
                 pc       <= is_mret ? mepc : target;
                 minstret <= minstret + 1'b1;
@@ -373,6 +449,7 @@ module wattcore #(
                 mie_bit  <= 1'b0;
                 mpp_m    <= machine;
                 machine  <= 1'b1;
+                res_valid <= 1'b0;
             end
         end
     end
