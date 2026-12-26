@@ -295,19 +295,15 @@ cd ../qemu
 
 ## 🧪 What runs today
 
-`hw/rtl/soc/wattstone_soc.sv` is a small simulated SoC: a PicoRV32 RISC-V core
-tiny-gpu and a small INT8 matrix NPU (`wattstone_npu.sv`), all sharing memory
-through the system level cache. The CPU runs compiled C, starts GPU and NPU
-jobs, and checks the results in shared memory.
-With Verilator and a RISC-V GCC installed: `make -C hw/sim test`.
+`hw/rtl/soc/wattstone_soc.sv` is a simulated SoC built around **Wattcore**
+(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64IM core, with tiny-gpu and a
+small INT8 matrix NPU sharing memory through the system level cache.
+With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
+`make -C hw/sim test RISCV_TESTS=/path/to/riscv-tests`.
 
-`hw/rtl/soc/wattstone_xs_soc.sv` is the same system with XiangShan
-(Kunminghu, `MinimalConfig`, one core) as the CPU. The "XiangShan SoC" workflow
-generates XiangShan from a pinned upstream commit and runs the same program in
-RV64. The GPU and NPU are not cache coherent with the CPU, so software flushes
-shared buffers with Zicbom instructions.
-
-Linux does not boot yet. The other blocks described above are design goals.
+Linux does not boot yet. Wattcore still needs atomics, compressed instructions,
+supervisor mode, virtual memory and interrupts. The other blocks described above
+are design goals.
 
 ---
 

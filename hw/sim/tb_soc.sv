@@ -2,7 +2,7 @@
 
 // Boots compiled RISC-V code on wattstone_soc and waits for its exit code.
 module tb_soc;
-    logic clk = 0, rst_n = 0, trap, io_we;
+    logic clk = 0, rst_n = 0, io_we;
     logic [15:0] io_addr;
     logic [31:0] io_wdata;
     always #5 clk = ~clk;
@@ -39,7 +39,7 @@ module tb_soc;
 
     // A deliberately tiny cache so code and data are evicted constantly.
     wattstone_soc #(.SETS(4), .WAYS(2)) dut (
-        .clk(clk), .rst_n(rst_n), .trap(trap), .io_we(io_we),
+        .clk(clk), .rst_n(rst_n), .io_we(io_we),
         .io_addr(io_addr), .io_wdata(io_wdata), .ddr_awid(ddr_awid), .ddr_awaddr(ddr_awaddr), .ddr_awlen(ddr_awlen), .ddr_awsize(ddr_awsize), .ddr_awburst(ddr_awburst), .ddr_awvalid(ddr_awvalid), .ddr_awready(ddr_awready), .ddr_wdata(ddr_wdata), .ddr_wstrb(ddr_wstrb), .ddr_wlast(ddr_wlast), .ddr_wvalid(ddr_wvalid), .ddr_wready(ddr_wready), .ddr_bid(ddr_bid), .ddr_bresp(ddr_bresp), .ddr_bvalid(ddr_bvalid), .ddr_bready(ddr_bready), .ddr_arid(ddr_arid), .ddr_araddr(ddr_araddr), .ddr_arlen(ddr_arlen), .ddr_arsize(ddr_arsize), .ddr_arburst(ddr_arburst), .ddr_arvalid(ddr_arvalid), .ddr_arready(ddr_arready), .ddr_rid(ddr_rid), .ddr_rdata(ddr_rdata), .ddr_rresp(ddr_rresp), .ddr_rlast(ddr_rlast), .ddr_rvalid(ddr_rvalid), .ddr_rready(ddr_rready));
 
     logic [255:0] mem [2048];   // 64 KB of DRAM at 0x8000_0000
@@ -89,7 +89,6 @@ module tb_soc;
     end
 
     always @(posedge clk) begin
-        if (rst_n && trap) $fatal(1, "FAIL: CPU trapped");
         if (io_we && io_addr == 16'h0000) $write("%c", io_wdata[7:0]);
         if (io_we && io_addr == 16'h0004) begin
             if (io_wdata != 0) $fatal(1, "FAIL: firmware exit code %0d", io_wdata);
