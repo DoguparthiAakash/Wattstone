@@ -4,3 +4,6 @@ obj_*/
 firmware.elf
 firmware.bin
 firmware.hex
+*.elf
+firmware*.bin
+firmware*.hex

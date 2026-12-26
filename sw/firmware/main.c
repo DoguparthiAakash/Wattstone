@@ -16,6 +16,20 @@
 
 #define N 8
 
+/* The GPU and NPU do not see XiangShan's caches: write back and invalidate
+ * shared buffers before a job starts and before reading its results. */
+static void flush(const volatile void *p, unsigned long n)
+{
+#ifdef __riscv_zicbom
+    for (uintptr_t a = (uintptr_t)p & ~63UL; a < (uintptr_t)p + n; a += 64)
+        __asm__ volatile ("cbo.flush (%0)" :: "r"(a) : "memory");
+    __asm__ volatile ("fence iorw, iorw" ::: "memory");
+#else
+    (void)p;
+    (void)n;
+#endif
+}
+
 static volatile int8_t  ma[64] __attribute__((aligned(32)));
 static volatile int8_t  mb[64] __attribute__((aligned(32)));
 static volatile int32_t mc[64] __attribute__((aligned(32)));
@@ -46,12 +60,16 @@ static int npu_test(int8_t seed)
     NPU_A = (uint32_t)ma;
     NPU_B = (uint32_t)mb;
     NPU_C = (uint32_t)mc;
+    flush(ma, 64);
+    flush(mb, 64);
+    flush(mc, sizeof mc);
     NPU_CTRL = 1;
 
     unsigned tries = 100000;
     while (!(NPU_STATUS & 1))
         if (--tries == 0) return 4;
     if (NPU_STATUS & 2) return 5;
+    flush(mc, sizeof mc);
 
     for (unsigned r = 0; r < 8; r++)
         for (unsigned c = 0; c < 8; c++) {
@@ -81,7 +99,7 @@ static const uint16_t matadd[] = {
 };
 
 /* a, b and c in shared memory; CPU and GPU both use this buffer */
-static volatile uint8_t buf[3 * N];
+static volatile uint8_t buf[3 * N] __attribute__((aligned(64)));
 
 static void print(const char *s)
 {
@@ -101,6 +119,7 @@ int main(void)
         buf[2 * N + i] = 0;
     }
     GPU_BASE = (uint32_t)buf;
+    flush(buf, sizeof buf);
     GPU_CTRL = 0;
     GPU_THREADS = N;
     GPU_CTRL = 1; /* start */
@@ -111,6 +130,7 @@ int main(void)
     print("Wattstone: GPU job done\n");
 
     if (GPU_STATUS & 2) return 3;
+    flush(buf, sizeof buf);
     for (unsigned i = 0, want = 3; i < N; i++, want += 11)
         if (buf[2 * N + i] != want) return 2;
 

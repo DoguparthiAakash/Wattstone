@@ -21,5 +21,18 @@ test-soc: firmware.hex
 	verilator $(VFLAGS) --top-module tb_soc --Mdir obj_soc $(SOC) tb_soc.sv $(GPU)
 	./obj_soc/Vtb_soc
 
+# XiangShan SoC. XS_RTL points at XiangShan's generated build/rtl directory.
+XS_RTL ?= xs/build/rtl
+XS_SOC  = $(UNCORE) ../rtl/soc/wattstone_xs_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv
+
+firmware_xs.hex: $(FW)/start.S $(FW)/main.c $(FW)/link.ld
+	$(CROSS)gcc -march=rv64imac_zicsr_zicbom -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -fno-tree-loop-distribute-patterns -T $(FW)/link.ld $(FW)/start.S $(FW)/main.c -o firmware_xs.elf
+	$(CROSS)objcopy -O binary firmware_xs.elf firmware_xs.bin
+	python3 -c "d=open('firmware_xs.bin','rb').read(); d+=bytes(-len(d)%32); print('\n'.join(d[i:i+32][::-1].hex() for i in range(0,len(d),32)))" > $@
+
+test-xs: firmware_xs.hex
+	verilator $(VFLAGS) --top-module tb_xs_soc --Mdir obj_xs --x-assign fast --x-initial fast --output-split 20000 --output-split-cfuncs 500 -CFLAGS -O1 +define+SYNTHESIS -y $(XS_RTL) +libext+.sv+.v $(GPU) $(XS_SOC) tb_xs_soc.sv
+	./obj_xs/Vtb_xs_soc
+
 clean:
-	rm -rf obj_uncore obj_soc firmware.elf firmware.bin firmware.hex
+	rm -rf obj_uncore obj_soc obj_xs firmware*.elf firmware*.bin firmware*.hex

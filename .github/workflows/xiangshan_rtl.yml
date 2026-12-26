@@ -1,8 +1,8 @@
-name: XiangShan RTL
+name: XiangShan SoC
 
 on:
   push:
-    paths: ['.github/workflows/xiangshan_rtl.yml']
+    paths: ['.github/workflows/xiangshan_rtl.yml', 'hw/rtl/**', 'hw/sim/**', 'sw/firmware/**']
   workflow_dispatch:
 
 permissions:
@@ -38,15 +38,14 @@ jobs:
       - name: Generate Verilog (MinimalConfig, one core)
         working-directory: xs
         run: make verilog CONFIG=MinimalConfig NUM_CORES=1 JVM_XMX=30G NOOP_HOME="$PWD"
-      - name: Report
-        working-directory: xs
-        run: |
-          ls build/rtl | wc -l
-          du -sh build/rtl
-          ls build/rtl/XSTop.sv
-          sed -n '/^module XSTop/,/);/p' build/rtl/XSTop.sv | head -200
       - uses: actions/upload-artifact@v4
         with:
           name: xiangshan-minimal-rtl
           path: xs/build/rtl
           retention-days: 30
+      - uses: actions/checkout@v4
+        with: { path: wattstone }
+      - name: Install simulator and compiler
+        run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf
+      - name: Simulate Wattstone with XiangShan
+        run: make -C wattstone/hw/sim test-xs XS_RTL="$GITHUB_WORKSPACE/xs/build/rtl"
