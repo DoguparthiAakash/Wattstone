@@ -312,6 +312,11 @@ are design goals.
 
 ---
 
+## 🌐 Try it in a browser
+
+[`web/`](web/README.md) is a JavaScript model of the chip with a page that boots a
+RISC-V Linux kernel or ISO image.
+
 ## 📄 License
 
 Wattstone's own code is under [Apache 2.0](LICENSE). Third-party code keeps its

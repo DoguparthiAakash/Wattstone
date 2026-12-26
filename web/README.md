@@ -1,0 +1,21 @@
+# Wattstone in the browser
+
+A JavaScript model of the chip in `hw/rtl`, with a web page to boot software on it.
+
+It follows the RTL's memory map and device registers, but it is an
+instruction-level model: it does not reproduce timing, and passing here is not
+proof that the hardware passes. It adds one thing the chip does not have, a
+read-only virtio disk for ISO images. There is no floating-point unit.
+
+## Run it
+
+    web/build.sh <OpenSBI v1.9 checkout>     # needs clang and lld, or set CROSS_COMPILE
+    python3 -m http.server -d web            # then open http://localhost:8000
+
+## Test it
+
+    node web/test/boot.js selftest
+    node web/test/boot.js sbi
+    node web/test/boot.js linux <Image>
+    node web/test/boot.js iso <file.iso>
+    node web/test/isa.js <riscv-tests ELF files>

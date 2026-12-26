@@ -3,6 +3,9 @@
  * calls (no C library) to check that processes, memory and timers work, then
  * reports on the console. The testbench watches for the last line.
  */
+#define SYS_openat     56
+#define SYS_lseek      62
+#define SYS_read       63
 #define SYS_write      64
 #define SYS_exit       93
 #define SYS_nanosleep 101
@@ -79,6 +82,16 @@ void _start(void)
 
     long pause[2] = {0, 20 * 1000 * 1000};          /* 20 ms */
     check(syscall(SYS_nanosleep, pause, 0, 0, 0) == 0, "sleep\n");
+
+    /* With a CD image attached (JavaScript model only), read its signature. */
+    long disk = syscall(SYS_openat, -100 /* AT_FDCWD */, "/dev/vda", 0, 0);
+    if (disk >= 0) {
+        unsigned char sector[512];
+        check(syscall(SYS_lseek, disk, 16 * 2048, 0, 0) == 16 * 2048, "disk seek\n");
+        check(syscall(SYS_read, disk, sector, sizeof sector, 0) == sizeof sector, "disk read\n");
+        check(sector[1] == 'C' && sector[2] == 'D' && sector[5] == '1', "disk data\n");
+        print("wattstone-init: disk read ok\n");
+    }
 
     stop("wattstone-init: done\n");
 }

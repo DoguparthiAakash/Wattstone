@@ -15,6 +15,7 @@ USER_CROSS=${CROSS_USER:-riscv64-unknown-elf-}
 cat > "$OUT/initramfs.list" <<LIST
 dir /dev 755 0 0
 nod /dev/console 600 0 0 c 5 1
+nod /dev/vda 600 0 0 b 254 0
 file /init $OUT/userinit 755 0 0
 LIST
 

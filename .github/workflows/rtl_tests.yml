@@ -2,9 +2,9 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**', 'web/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**', 'web/**']
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,8 @@ jobs:
           git -C /tmp/riscv-tests checkout -q d11abcf43810c3f3abcb3e033d4b7de165cd07e7
           git -C /tmp/riscv-tests submodule update --init env
       - run: make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
+      - name: Official tests on the JavaScript model
+        run: node web/test/isa.js hw/sim/isa/*.elf
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
@@ -35,7 +37,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu device-tree-compiler flex bison bc
+      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu device-tree-compiler flex bison bc genisoimage
       - name: Fetch OpenSBI v1.9 and Linux v6.18.71 (pinned)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
@@ -44,6 +46,25 @@ jobs:
           test "$(git -C /tmp/linux rev-parse HEAD)" = 68322516d3972657bbf338e17fd1dcad276aa2ad
       - name: Boot Linux
         run: make -C hw/sim test-linux OPENSBI=/tmp/opensbi LINUX=/tmp/linux
+      - name: Run the JavaScript model (self-test, firmware, Linux, Linux from an ISO)
+        run: |
+          CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          node web/test/boot.js selftest
+          node web/test/boot.js sbi
+          node web/test/boot.js linux hw/sim/linux/Image
+          mkdir -p /tmp/cd/boot/grub
+          cp hw/sim/linux/Image /tmp/cd/boot/vmlinux
+          printf 'menuentry test {\n  linux /boot/vmlinux\n}\n' > /tmp/cd/boot/grub/grub.cfg
+          genisoimage -quiet -R -J -o /tmp/test.iso /tmp/cd
+          node web/test/boot.js iso /tmp/test.iso | tee /tmp/iso.log
+          grep -q 'wattstone-init: disk read ok' /tmp/iso.log
+      - name: Kernel and ISO to try in the web page
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattstone-linux-demo
+          path: |
+            hw/sim/linux/Image
+            /tmp/test.iso
       - if: always()
         uses: actions/upload-artifact@v4
         with:

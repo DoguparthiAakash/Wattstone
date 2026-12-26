@@ -1,0 +1,179 @@
+<meta charset="utf-8">
+<title>Wattstone simulator</title>
+<meta name="claude:search" content="Browser simulator of the Wattstone RISC-V chip with GPU, NPU and TPU. Load a Linux kernel or ISO image and watch it boot on a serial console. An emulator or virtual machine for testing.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* One column: header, controls, then the serial console as the main surface. */
+:root {
+  --bg: #eef1f0; --panel: #ffffff; --fg: #17201e; --muted: #5a6764; --line: #cbd4d1;
+  --accent: #0b6e66; --on-accent: #ffffff; --bad: #a33a1f;
+  --screen: #101817; --screen-fg: #cfe8e0;
+  --sans: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0c1211; --panel: #141d1b; --fg: #e3ece9; --muted: #93a39f; --line: #2a3835;
+  --accent: #4fc7b8; --on-accent: #06201d; --bad: #f08a6c; --screen: #070b0a; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0c1211; --panel: #141d1b; --fg: #e3ece9; --muted: #93a39f; --line: #2a3835;
+  --accent: #4fc7b8; --on-accent: #06201d; --bad: #f08a6c; --screen: #070b0a; color-scheme: dark }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 60rem; margin: 0 auto; padding-block: 24px; display: flex; flex-direction: column; gap: 16px; }
+h1 { margin: 0; font-size: 1.5rem; }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+.map { font: 12px var(--mono); color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); min-width: 0; }
+label.grow { flex: 1 1 16rem; }
+input, select, button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px; max-width: 100%; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#screen { margin: 0; height: 26rem; overflow: auto; background: var(--screen); color: var(--screen-fg); font: 12.5px/1.45 var(--mono); padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#screen:focus .cursor { background: var(--screen-fg); color: var(--screen); }
+.cursor { outline: 1px solid var(--screen-fg); }
+#status { font: 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+#report.bad { color: var(--bad); }
+</style>
+<main>
+  <header>
+    <h1>Wattstone simulator</h1>
+    <p class="muted">A JavaScript model of the Wattstone chip. It runs in your browser, and files you choose stay on your device.</p>
+    <p class="map"><span>RV64IMAC, Sv39</span><span>GPU 0x30000000</span><span>NPU 0x50000000</span><span>TPU 0x60000000</span><span>UART 0x10000000</span><span>DRAM 0x80000000</span></p>
+  </header>
+
+  <section aria-label="Your software">
+    <div class="row">
+      <label class="grow">Linux ISO or kernel Image (64-bit RISC-V)<input type="file" id="file"></label>
+      <label id="initrdBox" hidden class="grow">Initial RAM disk (optional)<input type="file" id="initrd"></label>
+    </div>
+    <p id="report" class="muted">No file chosen. You can try the two built-in programs below first.</p>
+    <div class="row" id="options" hidden>
+      <label id="entryBox" class="grow">Boot entry<select id="entry"></select></label>
+      <label class="grow">Kernel command line<input id="cmdline" value="console=ttyS0,115200 earlycon" spellcheck="false"></label>
+      <label>Memory<select id="ram"><option value="128">128 MB</option><option value="256" selected>256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option></select></label>
+      <button class="primary" id="boot">Boot</button>
+    </div>
+    <div class="row">
+      <button id="selftest">Run chip self-test</button>
+      <button id="sbi">Boot firmware test</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+  </section>
+
+  <div id="status" role="status">Powered off</div>
+  <pre id="screen" tabindex="0" aria-label="Serial console. Click and type to send keys."></pre>
+  <form class="row" id="send">
+    <label class="grow">Send a line to the console<input id="line" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <button>Send</button>
+  </form>
+
+  <p class="muted">This is an instruction-level model, not the hardware itself. It has no floating-point unit, because Wattstone has none yet, so ready-made distributions built for RV64GC will stop when their programs start. The ISO appears as a read-only virtio disk, which the real chip does not have. Includes OpenSBI (BSD-2-Clause).</p>
+</main>
+<script src="term.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+let worker = null;
+const encoder = new TextEncoder();
+const send = (text) => worker && worker.postMessage({ type: 'input', bytes: encoder.encode(text) });
+const term = new Terminal($('screen'), send);
+let found = null;
+
+function report(text, bad) { $('report').textContent = text; $('report').className = bad ? 'bad' : 'muted'; }
+function state(text) { $('status').textContent = text; }
+
+function connect() {
+  worker = new Worker('worker.js');
+  worker.onerror = (e) => { report(`The simulator could not start: ${e.message || 'worker failed'}`, true); state('Stopped'); };
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'out') term.write(data.bytes);
+    else if (data.type === 'running') { state('Starting'); $('stop').disabled = false; }
+    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS`);
+    else if (data.type === 'exit') { state(data.code ? `Finished with error code ${data.code}` : 'Finished: all checks passed'); $('stop').disabled = true; }
+    else if (data.type === 'stopped') { state('Stopped'); $('stop').disabled = true; }
+    else if (data.type === 'error') { report(data.message, true); state('Stopped'); }
+    else if (data.type === 'inspected') inspected(data.result);
+  };
+}
+
+function inspected(result) {
+  found = null;
+  $('options').hidden = true;
+  $('initrdBox').hidden = true;
+  if (result.type === 'iso') {
+    const usable = result.kernels.map((k, i) => ({ ...k, i })).filter((k) => k.arch === 'riscv64');
+    const arches = result.arches.join(', ') || 'unknown';
+    if (!usable.length) {
+      const other = result.arches.length && !result.arches.includes('riscv64');
+      report(other
+        ? `This ISO is for ${arches}. Wattstone is a RISC-V chip and cannot run it. Look for a "riscv64" download.`
+        : `No RISC-V kernel found on this ISO (${result.files} files, architecture: ${arches}).`, true);
+      return;
+    }
+    found = result;
+    $('entry').replaceChildren(...usable.map((k) => new Option(`${k.path}${k.initrd ? ' with ' + k.initrd : ''}`, k.i)));
+    $('entry').onchange = () => { $('cmdline').value = `console=ttyS0,115200 earlycon ${result.kernels[$('entry').value].cmdline}`.trim(); };
+    $('entry').onchange();
+    $('entryBox').hidden = false;
+    $('options').hidden = false;
+    report(`RISC-V ISO with ${result.files} files. Note that Wattstone has no floating-point unit, so most distributions will boot the kernel and then stop at their first program.`);
+  } else if (result.kind === 'kernel' && result.arch === 'riscv64' || ['zstd', 'xz'].includes(result.kind)) {
+    if (result.kind !== 'kernel') return report(`This file is ${result.kind}-compressed. Unpack it, then choose the plain kernel Image.`, true);
+    $('cmdline').value = 'console=ttyS0,115200 earlycon';
+    $('options').hidden = false; $('entryBox').hidden = true; $('initrdBox').hidden = false;
+    report('RISC-V kernel Image. Add an initial RAM disk if your kernel has none built in.');
+  } else {
+    report(result.arch
+      ? `This file is for ${result.arch}. Wattstone needs 64-bit RISC-V.`
+      : 'This is not an ISO 9660 image or a RISC-V kernel Image.', true);
+  }
+}
+
+function boot(message) {
+  if (worker) worker.terminate();
+  connect();
+  term.clear();
+  state('Loading');
+  worker.postMessage(message);
+  $('screen').focus({ preventScroll: true });
+}
+
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  if (worker) worker.terminate();
+  connect();
+  state('Powered off');
+  $('stop').disabled = true;
+  report('Reading the file…');
+  worker.postMessage({ type: 'inspect', file });
+};
+$('boot').onclick = () => {
+  const common = { type: 'boot', ram: +$('ram').value, cmdline: $('cmdline').value };
+  // Booting an ISO keeps the worker, which already holds its file list.
+  if (found) { term.clear(); state('Loading'); worker.postMessage({ ...common, mode: 'iso', index: +$('entry').value }); $('screen').focus({ preventScroll: true }); }
+  else boot({ ...common, mode: 'kernel', kernel: $('file').files[0], initrd: $('initrd').files[0] || null });
+};
+// The built-in programs replace the worker, so an inspected ISO must be read again.
+for (const mode of ['selftest', 'sbi'])
+  $(mode).onclick = () => { boot({ type: 'boot', mode }); if (found) { found = null; $('options').hidden = true; $('file').value = ''; report('No file chosen.'); } };
+$('stop').onclick = () => worker && worker.postMessage({ type: 'stop' });
+$('send').onsubmit = (e) => { e.preventDefault(); send($('line').value + '\r'); $('line').value = ''; };
+
+const keys = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
+$('screen').addEventListener('keydown', (e) => {
+  if (e.metaKey || e.altKey || (e.key === 'Tab' && e.shiftKey)) return;
+  let text = keys[e.key];
+  if (e.ctrlKey) {
+    if (!/^[a-z]$/i.test(e.key) || (e.key.toLowerCase() === 'c' && String(getSelection()))) return;
+    text = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
+  } else if (!text && e.key.length === 1) text = e.key;
+  if (text) { e.preventDefault(); send(text); }
+});
+$('screen').addEventListener('paste', (e) => { e.preventDefault(); send(e.clipboardData.getData('text')); });
+</script>
