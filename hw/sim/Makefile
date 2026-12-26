@@ -1,12 +1,16 @@
 UNCORE = ../rtl/interconnect/wattstone_axi_arbiter.sv ../rtl/slc/system_level_cache.sv ../rtl/wattstone_uncore.sv
 GPUDIR = ../rtl/ip/tiny-gpu/src
 GPU    = $(addprefix $(GPUDIR)/,alu.sv lsu.sv pc.sv registers.sv decoder.sv fetcher.sv scheduler.sv core.sv dispatch.sv dcr.sv controller.sv gpu.sv)
-SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
+SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv ../rtl/soc/wattstone_plic.sv ../rtl/soc/wattstone_uart.sv $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
 FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
 
-test: test-uncore test-soc test-isa
+test: test-dts test-uncore test-soc test-isa
+
+# The device tree must compile.
+test-dts:
+	dtc -I dts -O dtb -o wattstone.dtb ../../sw/linux/arch/riscv/boot/dts/wattstone.dts
 
 test-uncore:
 	verilator $(VFLAGS) --top-module tb_uncore --Mdir obj_uncore $(UNCORE) tb_uncore.sv
@@ -31,4 +35,4 @@ test-isa:
 	./run_isa.sh $(RISCV_TESTS) ./obj_isa/Vtb_isa $(CROSS)
 
 clean:
-	rm -rf obj_uncore obj_soc obj_soc_noic obj_isa isa firmware.elf firmware.bin firmware.hex
+	rm -rf obj_uncore obj_soc obj_soc_noic obj_isa isa wattstone.dtb firmware.elf firmware.bin firmware.hex

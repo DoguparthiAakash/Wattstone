@@ -304,8 +304,9 @@ With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
 `make -C hw/sim test RISCV_TESTS=/path/to/riscv-tests`.
 See [docs/TESTING.md](docs/TESTING.md).
 
-Linux does not boot yet: the platform still needs a standard UART and interrupt
-controller, firmware (OpenSBI), a device tree and far more memory in simulation. The other blocks described above
+The platform has a 16550-style serial port, a RISC-V interrupt controller (PLIC)
+and a device tree. Linux does not boot yet: that still needs firmware (OpenSBI),
+a kernel build and far more memory in simulation. The other blocks described above
 are design goals.
 
 ---

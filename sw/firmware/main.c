@@ -1,7 +1,21 @@
 #include <stdint.h>
 
 #define REG(a)      (*(volatile uint32_t *)(a))
-#define CONSOLE     REG(0x10000000u)
+#define REG8(a)     (*(volatile uint8_t *)(a))
+#define UART_DATA   REG8(0x10000000u)   /* receive / transmit; divisor low */
+#define UART_IER    REG8(0x10000001u)   /* interrupt enable; divisor high */
+#define UART_IIR    REG8(0x10000002u)   /* interrupt id (read), FIFO control */
+#define UART_LCR    REG8(0x10000003u)
+#define UART_LSR    REG8(0x10000005u)
+#define TEST_INPUT  REG(0x00100008u)    /* asks the testbench to type */
+
+#define PLIC_PRIO(n)  REG(0x0C000000u + 4 * (n))
+#define PLIC_PENDING  REG(0x0C001000u)
+#define PLIC_ENABLE(c)    REG(0x0C002000u + 0x80 * (c))
+#define PLIC_THRESHOLD(c) REG(0x0C200000u + 0x1000 * (c))
+#define PLIC_CLAIM(c)     REG(0x0C200004u + 0x1000 * (c))
+#define IRQ_NPU   2
+#define IRQ_UART  10
 #define GPU_CTRL    REG(0x30000000u)
 #define GPU_STATUS  REG(0x30000004u)
 #define GPU_THREADS REG(0x30000008u)
@@ -97,7 +111,10 @@ static volatile uint8_t buf[3 * N] __attribute__((aligned(64)));
 
 static void print(const char *s)
 {
-    while (*s) CONSOLE = (uint32_t)*s++;
+    while (*s) {
+        while (!(UART_LSR & 0x20)) { }      /* wait for the FIFO to drain */
+        UART_DATA = (uint8_t)*s++;
+    }
 }
 
 /* 8x32 by 32x8 product on the TPU while the NPU runs, both checked on the CPU. */
@@ -140,12 +157,13 @@ static int tpu_test(void)
 #define CLINT_MSIP     REG(0x02000000u)
 #define CLINT_MTIMECMP (*(volatile uint64_t *)0x02004000u)
 #define CLINT_MTIME    (*(volatile uint64_t *)0x0200BFF8u)
-#define IRQ_ENABLE     REG(0x0200C000u)
 
 #define csr_write(c, v) __asm__ volatile ("csrw " #c ", %0" :: "r"((uint64_t)(v)))
 #define csr_read(c) __extension__ ({ uint64_t v; __asm__ volatile ("csrr %0, " #c : "=r"(v)); v; })
 
-static volatile unsigned timer_irqs, soft_irqs, npu_irqs, bad_traps;
+static volatile unsigned timer_irqs, soft_irqs, npu_irqs, tx_irqs, bad_traps;
+static volatile unsigned received;
+static volatile char input[8];
 
 __attribute__((interrupt("machine"), aligned(4)))
 static void trap_handler(void)
@@ -157,9 +175,27 @@ static void trap_handler(void)
     } else if (cause == (1ull << 63 | 3)) {     /* software */
         soft_irqs++;
         CLINT_MSIP = 0;
-    } else if (cause == (1ull << 63 | 11)) {    /* accelerator finished */
-        npu_irqs++;
-        IRQ_ENABLE = 0;
+    } else if (cause == (1ull << 63 | 11)) {    /* from the PLIC */
+        uint32_t id = PLIC_CLAIM(0);
+        if (id == IRQ_NPU) {
+            if (!(NPU_STATUS & 1)) bad_traps++;   /* must really be done */
+            npu_irqs++;
+            PLIC_ENABLE(0) &= ~(1u << IRQ_NPU);   /* stays high until restarted */
+        } else if (id == IRQ_UART) {
+            uint8_t why = UART_IIR & 0x0F;
+            if (why == 4) {
+                while (UART_LSR & 1) {
+                    char c = (char)UART_DATA;
+                    if (received < sizeof input) input[received++] = c;
+                }
+            } else if (why == 2) {
+                tx_irqs++;
+                UART_IER = 0;
+            }
+        } else {
+            bad_traps++;
+        }
+        PLIC_CLAIM(0) = id;
     } else {
         bad_traps++;
         csr_write(mie, 0);
@@ -182,20 +218,61 @@ static int irq_test(void)
     while (!soft_irqs)
         if (--tries == 0) return 12;
 
+    PLIC_PRIO(IRQ_NPU) = 1;
+    PLIC_PRIO(IRQ_UART) = 2;
+    PLIC_THRESHOLD(0) = 0;
+    /* The PLIC still remembers the last job: restart the NPU and discard
+       that stale request before letting interrupts in. */
+    __asm__ volatile ("csrci mstatus, 8");
     NPU_CTRL = 1;               /* sleep until the NPU says it is done */
-    IRQ_ENABLE = 2;
+    PLIC_ENABLE(0) = 1u << IRQ_NPU;
+    PLIC_CLAIM(0) = PLIC_CLAIM(0);
+    __asm__ volatile ("csrsi mstatus, 8");
     tries = 100000;
     while (!npu_irqs) {
         __asm__ volatile ("wfi");
         if (--tries == 0) return 13;
     }
 
+    PLIC_ENABLE(0) = 1u << IRQ_UART;
+    UART_IER = 2;               /* transmitter empty */
+    tries = 100000;
+    while (!tx_irqs)
+        if (--tries == 0) return 15;
+
+    UART_IER = 1;               /* receive */
+    TEST_INPUT = 1;
+    tries = 100000;
+    while (received < 3)
+        if (--tries == 0) return 16;
+    if (input[0] != 'o' || input[1] != 'k' || input[2] != '\n') return 17;
+    UART_IER = 0;
+
     __asm__ volatile ("csrci mstatus, 8");
+
+    /* Supervisor context: a finished NPU job must show up as mip.SEIP. */
+    if (csr_read(mip) & (1u << 9)) return 18;
+    PLIC_ENABLE(1) = 1u << IRQ_NPU;
+    PLIC_THRESHOLD(1) = 1;      /* priority 1 is masked by threshold 1 */
+    if (csr_read(mip) & (1u << 9)) return 19;
+    PLIC_THRESHOLD(1) = 0;
+    if (!(csr_read(mip) & (1u << 9))) return 20;
+    if (PLIC_CLAIM(1) != IRQ_NPU) return 21;
+    if (csr_read(mip) & (1u << 9)) return 22;
+    PLIC_CLAIM(1) = IRQ_NPU;
+    PLIC_ENABLE(1) = 0;
+
     return (bad_traps || timer_irqs != 3 || soft_irqs != 1 || npu_irqs != 1) ? 14 : 0;
 }
 
 int main(void)
 {
+    UART_LCR = 0x80;            /* divisor latch: 16 clocks per bit */
+    UART_DATA = 1;
+    UART_IER = 0;
+    UART_LCR = 0x03;            /* 8N1 */
+    UART_IIR = 0x07;            /* enable and clear the FIFOs */
+
     print("Wattstone: RISC-V core running\n");
 
     GPU_CTRL = 2; /* reset */
@@ -234,6 +311,7 @@ int main(void)
 
     err = irq_test();
     if (err) return err;
-    print("Wattstone: interrupts verified\n");
+    print("Wattstone: interrupts and serial port verified\n");
+    while (!(UART_LSR & 0x40)) { }      /* let the last character leave */
     return 0;
 }

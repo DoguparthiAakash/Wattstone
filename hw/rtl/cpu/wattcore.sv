@@ -15,10 +15,11 @@ module wattcore #(
     input  logic        clk,
     input  logic        rst_n,
 
-    // Level-sensitive machine interrupts.
+    // Level-sensitive interrupts.
     input  logic        irq_soft,
     input  logic        irq_timer,
-    input  logic        irq_ext,
+    input  logic        irq_ext,     // machine external
+    input  logic        irq_ext_s,   // supervisor external
     input  logic [63:0] mtime,       // read through the time CSR
 
     // One outstanding access; valid is held until ready.
@@ -324,7 +325,7 @@ module wattcore #(
     logic [63:0] stvec, sscratch, sepc, scause, stval, medeleg, mideleg;
     logic [2:0]  mcounteren, scounteren;
 
-    wire [63:0] mip = {52'b0, irq_ext, 1'b0, seip, 1'b0, irq_timer, 1'b0, stip, 1'b0,
+    wire [63:0] mip = {52'b0, irq_ext, 1'b0, seip | irq_ext_s, 1'b0, irq_timer, 1'b0, stip, 1'b0,
                        irq_soft, 1'b0, ssip, 1'b0};
     wire [63:0] mstatus = {28'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 4'b0, mpp,
                            2'b0, spp, mpie_bit, 1'b0, spie_bit, 1'b0, mie_bit, 1'b0,
@@ -377,6 +378,11 @@ module wattcore #(
     wire [63:0] csr_wd    = f3[1:0] == 2'b01 ? csr_src
                           : f3[1:0] == 2'b10 ? csr_rd | csr_src
                           : csr_rd & ~csr_src;
+    // mip.SEIP reads as the software bit OR the interrupt controller, but
+    // set/clear instructions must update only the software bit.
+    wire seip_wd = f3[1:0] == 2'b01 ? csr_src[9]
+                 : f3[1:0] == 2'b10 ? seip | csr_src[9]
+                 : seip & ~csr_src[9];
     // Privilege, read-only space, TVM and the counter enables.
     wire is_counter = csr[11:2] == 10'b1100_0000_00 && csr[1:0] != 2'b11;
     wire counter_ok = priv == 2'd3 ||
@@ -636,7 +642,7 @@ module wattcore #(
                         12'h341: mepc       <= {csr_wd[63:1], 1'b0};
                         12'h342: mcause     <= csr_wd;
                         12'h343: mtval      <= csr_wd;
-                        12'h344: {seip, stip, ssip} <= {csr_wd[9], csr_wd[5], csr_wd[1]};
+                        12'h344: {seip, stip, ssip} <= {seip_wd, csr_wd[5], csr_wd[1]};
                         12'hB00: mcycle     <= csr_wd;
                         12'hB02: minstret   <= csr_wd;
                         default: ;

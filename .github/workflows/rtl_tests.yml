@@ -2,9 +2,9 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**']
   workflow_dispatch:
 
 permissions:
@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler
       - name: Fetch the official RISC-V tests (pinned)
         run: |
           git clone -q https://github.com/riscv-software-src/riscv-tests /tmp/riscv-tests

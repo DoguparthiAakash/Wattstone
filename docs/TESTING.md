@@ -5,7 +5,7 @@ Everything here is simulation. Nothing has been synthesized or run on an FPGA.
 ## Run the tests (Ubuntu 24.04)
 
 ```sh
-sudo apt-get install verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf make python3 git
+sudo apt-get install verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler make python3 git
 git clone https://github.com/riscv-software-src/riscv-tests /tmp/riscv-tests
 git -C /tmp/riscv-tests checkout d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 git -C /tmp/riscv-tests submodule update --init env
@@ -17,7 +17,8 @@ make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
 | Target | Checks |
 |---|---|
 | `test-uncore` | Arbiter and cache under random traffic from four masters |
-| `test-soc` | C firmware: GPU, NPU, TPU jobs and interrupts, with and without the instruction cache |
+| `test-soc` | C firmware: GPU, NPU, TPU jobs, timer, software and PLIC interrupts, serial port in and out, with and without the instruction cache |
+| `test-dts` | The Linux device tree compiles |
 | `test-isa` | Official rv64ui, um, ua and uc tests, bare and under Sv39, plus rv64mi and rv64si |
 
 ## Not covered

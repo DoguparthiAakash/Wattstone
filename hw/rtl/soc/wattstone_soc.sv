@@ -2,12 +2,15 @@
 
 // Wattstone SoC: Wattstone's own RV64 core (Wattcore) reaches DRAM
 // through the arbiter and system level cache, and drives the GPU over MMIO.
-//   0x0200_0000 timer and interrupts (wattstone_clint)
-//   0x1000_0000 test/console registers (exposed as io_*)
+//   0x0010_0000 test registers (exposed as io_*)
+//   0x0200_0000 timer and software interrupts (wattstone_clint)
+//   0x0C00_0000 interrupt controller (wattstone_plic)
+//   0x1000_0000 serial port (wattstone_uart)
 //   0x3000_0000 GPU
-//   0x6000_0000 TPU
 //   0x5000_0000 NPU
+//   0x6000_0000 TPU
 //   0x8000_0000 DRAM (CPU reset address)
+// Interrupt sources: 1 GPU, 2 NPU, 3 TPU, 10 serial port.
 // Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
 module wattstone_soc #(
     parameter bit ICACHE = 1,
@@ -19,6 +22,8 @@ module wattstone_soc #(
     output logic        io_we,
     output logic [15:0] io_addr,
     output logic [31:0] io_wdata,
+    input  logic        uart_rx,
+    output logic        uart_tx,
     output logic [3:0] ddr_awid,
     output logic [31:0] ddr_awaddr,
     output logic [7:0] ddr_awlen,
@@ -83,12 +88,14 @@ module wattstone_soc #(
     logic [63:0] mem_addr, mem_wdata, mem_rdata;
     logic [7:0]  mem_wstrb;
 
-    logic irq_soft, irq_timer, irq_ext, gpu_irq, npu_irq, tpu_irq;
+    logic irq_soft, irq_timer, gpu_irq, npu_irq, tpu_irq, uart_irq;
+    logic [1:0] irq_ext;           // PLIC: bit 0 machine, bit 1 supervisor
 
     logic [63:0] mtime;
 
     wattcore #(.ICACHE(ICACHE)) u_cpu (
-        .clk, .rst_n, .mtime, .irq_soft, .irq_timer, .irq_ext, .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
+        .clk, .rst_n, .mtime, .irq_soft, .irq_timer,
+        .irq_ext(irq_ext[0]), .irq_ext_s(irq_ext[1]), .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
     );
 
     // Addresses above 32 bits map nowhere. Registers are 32 bits wide and take
@@ -100,7 +107,9 @@ module wattstone_soc #(
     wire is_npu  = mem_addr[31:24] == 8'h50;
     wire is_tpu  = mem_addr[31:24] == 8'h60;
     wire is_clint = mem_addr[31:16] == 16'h0200;
-    wire is_io   = mem_addr[31:16] == 16'h1000;
+    wire is_io   = mem_addr[31:16] == 16'h0010;
+    wire is_uart = mem_addr[31:16] == 16'h1000;
+    wire is_plic = mem_addr[31:26] == 6'b000011;
     wire is_wr   = mem_wstrb != 8'b0;
 
     // One-cycle peripheral accesses.
@@ -162,8 +171,23 @@ module wattstone_soc #(
     wattstone_clint u_clint (
         .clk, .rst_n, .sel(periph && is_clint), .addr(mem_addr[15:0]),
         .wdata(mem_wdata), .wstrb(mem_wstrb), .rdata(clint_rdata),
-        .done({tpu_irq, npu_irq, gpu_irq}), .irq_soft, .irq_timer, .irq_ext,
+        .irq_soft, .irq_timer,
         .time_now(mtime)
+    );
+
+    // Serial port registers are bytes; reads are repeated on every byte lane.
+    logic [7:0] uart_rdata;
+    wattstone_uart u_uart (
+        .clk, .rst_n, .sel(periph && is_uart), .we(is_wr), .addr(mem_addr[2:0]),
+        .wdata(mem_wdata[8*mem_addr[2:0] +: 8]), .rdata(uart_rdata), .irq(uart_irq),
+        .rx(uart_rx), .tx(uart_tx)
+    );
+
+    logic [31:0] plic_rdata;
+    wattstone_plic u_plic (
+        .clk, .rst_n, .sel(periph && is_plic), .we(is_wr), .addr(mem_addr[23:0]),
+        .wdata(preg_wdata), .rdata(plic_rdata),
+        .source({uart_irq, 6'b0, tpu_irq, npu_irq, gpu_irq}), .irq(irq_ext)
     );
 
     assign io_we    = periph && is_io && is_wr;
@@ -177,7 +201,9 @@ module wattstone_soc #(
         end else begin
             mem_ready_q    <= periph;
             periph_rdata_q <= is_clint ? clint_rdata
-                            : {2{is_gpu ? gpu_rdata : is_npu ? npu_rdata : is_tpu ? tpu_rdata : 32'b0}};
+                            : is_uart ? {8{uart_rdata}}
+                            : {2{is_gpu ? gpu_rdata : is_npu ? npu_rdata
+                                 : is_tpu ? tpu_rdata : is_plic ? plic_rdata : 32'b0}};
         end
     end
 
