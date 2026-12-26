@@ -47,6 +47,7 @@ jobs:
       - name: Boot Linux
         run: make -C hw/sim test-linux OPENSBI=/tmp/opensbi LINUX=/tmp/linux
       - name: Run the JavaScript model (self-test, firmware, Linux, Linux from an ISO)
+        timeout-minutes: 25
         run: |
           CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
           node web/test/boot.js selftest

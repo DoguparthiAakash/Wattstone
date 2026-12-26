@@ -18,13 +18,13 @@ else
 fi
 
 # The chip's own test program (CPU, GPU, NPU, TPU, interrupts, serial port).
-$CC -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -static -fno-pie \
+$CC -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -static -fno-pie -Wl,--build-id=none \
     -fno-builtin ${NOLOOP--fno-tree-loop-distribute-patterns} -T "$ROOT/sw/firmware/link.ld" \
     "$ROOT/sw/firmware/start.S" "$ROOT/sw/firmware/main.c" -o "$WORK/firmware.elf"
 $OBJCOPY -O binary "$WORK/firmware.elf" "$OUT/firmware.bin"
 
 # A small supervisor-mode program that stands in for a kernel.
-$CC -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -static -fno-pie \
+$CC -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -ffreestanding -nostdlib -static -fno-pie -Wl,--build-id=none \
     -fno-builtin ${NOLOOP--fno-tree-loop-distribute-patterns} -T "$ROOT/sw/boot_test/link.ld" \
     "$ROOT/sw/boot_test/start.S" "$ROOT/sw/boot_test/main.c" -o "$WORK/payload.elf"
 $OBJCOPY -O binary "$WORK/payload.elf" "$OUT/payload.bin"

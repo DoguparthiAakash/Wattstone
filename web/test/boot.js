@@ -12,7 +12,7 @@ const Boot = require('../boot.js');
 const Iso = require('../iso.js');
 
 const dist = (name) => fs.readFileSync(path.join(__dirname, '..', 'dist', name));
-const LIMIT = 3e9;
+const LIMIT = 3e9;                       // timer ticks, traps included
 
 async function main() {
   const [mode, file, marker = 'wattstone-init: done'] = process.argv.slice(2);
@@ -56,10 +56,10 @@ async function main() {
 
   const start = Date.now();
   const booting = mode === 'linux' || mode === 'iso';
-  while (exit === null && m.instret < LIMIT && !(booting && (text.includes(marker) || text.includes('Kernel panic')))) {
+  while (exit === null && m.mtime < LIMIT && !(booting && (text.includes(marker) || text.includes('Kernel panic')))) {
     m.run(1e6);
     if (m.waiting) m.sleep(500000);
-    if (Date.now() - start > 20 * 60000) break;
+    if (Date.now() - start > (booting ? 10 : 1) * 60000) break;
   }
   const seconds = (Date.now() - start) / 1000;
   console.log(`\n[${mode}] ${(m.instret / 1e6).toFixed(1)} million instructions in ${seconds.toFixed(1)} s`);
