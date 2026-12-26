@@ -22,22 +22,36 @@ jobs:
           sudo fallocate -l 32G /mnt/xs.swap
           sudo chmod 600 /mnt/xs.swap && sudo mkswap /mnt/xs.swap && sudo swapon /mnt/xs.swap
           free -h; df -h / /mnt
+      - uses: actions/cache/restore@v4
+        id: rtl
+        with:
+          path: xs/build/rtl
+          key: xs-minimal-${{ env.XS_COMMIT }}
       - uses: actions/setup-java@v4
+        if: steps.rtl.outputs.cache-hit != 'true'
         with: { distribution: temurin, java-version: '17' }
       - name: Install mill
+        if: steps.rtl.outputs.cache-hit != 'true'
         run: |
-          sudo curl -fL -o /usr/local/bin/mill https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/0.12.17/mill-dist-0.12.17-mill.sh
+          sudo curl -fL --retry 8 --retry-delay 30 --retry-all-errors -o /usr/local/bin/mill https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/0.12.17/mill-dist-0.12.17-mill.sh
           sudo chmod +x /usr/local/bin/mill
           mill --version   # the bootstrap script downloads mill itself
       - name: Fetch XiangShan
+        if: steps.rtl.outputs.cache-hit != 'true'
         run: |
           git init -q xs && cd xs
           git remote add origin https://github.com/OpenXiangShan/XiangShan
           git fetch -q --depth 1 origin "$XS_COMMIT" && git checkout -q FETCH_HEAD
           make init
       - name: Generate Verilog (MinimalConfig, one core)
+        if: steps.rtl.outputs.cache-hit != 'true'
         working-directory: xs
         run: make verilog CONFIG=MinimalConfig NUM_CORES=1 JVM_XMX=30G NOOP_HOME="$PWD"
+      - uses: actions/cache/save@v4
+        if: steps.rtl.outputs.cache-hit != 'true'
+        with:
+          path: xs/build/rtl
+          key: xs-minimal-${{ env.XS_COMMIT }}
       - uses: actions/upload-artifact@v4
         with:
           name: xiangshan-minimal-rtl
