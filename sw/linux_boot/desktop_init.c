@@ -3,7 +3,6 @@
  * on the screen and reports keyboard and pointer events on the serial
  * console. Raw system calls, no C library.
  */
-#define SYS_mount      40
 #define SYS_openat     56
 #define SYS_read       63
 #define SYS_write      64
@@ -86,23 +85,8 @@ void _start(void)
     check(sum + x == 5.0, "float\n");
     print("wattstone-desktop: fpu ok\n");
 
-    /* Let the drivers' own device nodes appear in /dev. */
-    long mounted = syscall(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0);
-    print("wattstone-desktop: mount");
-    number(mounted);
-    print("\n");
-
     /* Text and a red, green and blue bar on the screen (the first console). */
     long tty = syscall(SYS_openat, -100, "/dev/tty1", O_RDWR, 0);
-    if (tty < 0) {
-        print("wattstone-desktop: open tty1");
-        number(tty);
-        number(syscall(SYS_openat, -100, "/dev/tty0", O_RDWR, 0));
-        number(syscall(SYS_openat, -100, "/dev/console", O_RDWR, 0));
-        number(syscall(SYS_openat, -100, "/dev/input/event0", O_NONBLOCK, 0));
-        number(syscall(SYS_openat, -100, "/dev/null", O_RDWR, 0));
-        print("\n");
-    }
     check(tty >= 0, "no /dev/tty1\n");
     static const char picture[] =
         "\033[2J\033[HWattstone screen test: the quick brown fox jumps over the lazy dog.\r\n"
