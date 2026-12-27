@@ -6,7 +6,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { Machine } = require('../wattstone.js');
+const { Machine, OverlayDisk } = require('../wattstone.js');
 const Boot = require('../boot.js');
 const Iso = require('../iso.js');
 
@@ -26,6 +26,7 @@ async function main() {
     ramSize: ramMB * 1048576,
     pagedTick: 1 / 8,
     disk: { size, read },
+    hdd: new OverlayDisk(16 * 1073741824),                // somewhere to install to
     output: (c) => { text = (text + String.fromCharCode(c)).slice(-4000); process.stdout.write(Buffer.from([c])); },
   });
   const found = await Iso.inspectIso({ size, read: async (o, n) => read(o, n) });
@@ -34,7 +35,7 @@ async function main() {
     console.log(`  kernel ${k.file.path} (${k.arch}), initrd ${k.initrd?.path}, options: ${k.cmdline}`);
   const screen = { width: 1024, height: 768 };
   if (uboot) {
-    Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: fs.readFileSync(uboot), disk: true,
+    Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: fs.readFileSync(uboot), disk: true, hdd: true,
                          cmdline: 'console=ttyS0,115200 earlycon', screen });
   } else {
     const k = found.kernels.find((k) => k.arch === 'riscv64');
@@ -43,7 +44,7 @@ async function main() {
     console.log(`kernel file is ${Boot.identify(raw).kind}`);
     const options = k.cmdline.split(' ').filter((w) => w !== 'quiet' && w !== 'rd.live.check').join(' ');
     Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: await Boot.unwrapKernel(raw),
-                         initrd: k.initrd && await found.read(k.initrd), disk: true, screen,
+                         initrd: k.initrd && await found.read(k.initrd), disk: true, hdd: true, screen,
                          cmdline: `${options} console=ttyS0,115200 earlycon ignore_loglevel inst.text` });
   }
 
@@ -62,13 +63,28 @@ async function main() {
   };
 
   const start = Date.now();
-  let report = start, menu = 0, end = 'time limit';
+  let report = start, menu = 0, end = 'time limit', failed = 0;
   while (Date.now() - start < minutes * 60000) {
     m.run(1e6);
     if (m.waiting) m.sleep(500000);
     if (uboot && menu === 0 && /GNU GRUB/.test(text)) { menu = Date.now(); }
     // Choose the first menu entry (the default also checks the whole disc).
     if (menu > 0 && Date.now() - menu > 3000) { m.input(Buffer.from('\x1b[A\x1b[A\x1b[A\r')); menu = -1; }
+    // If a part of the installer dies, ask its shell (tmux window 2) why.
+    if (!failed && /has failed to start|Pane is dead/.test(text)) {
+      failed = Date.now();
+      m.input(Buffer.from('\x022'));
+    } else if (failed > 0 && Date.now() - failed > 60000) {
+      failed = -1;
+      m.input(Buffer.from('journalctl -b --no-pager | grep -iE -A25 "traceback|Modules.Storage" | tail -150; ' +
+        'tail -n 40 /tmp/anaconda.log /tmp/storage.log /tmp/program.log\r'));
+      for (const until = Date.now() + 15 * 60000; Date.now() < until && !/\$ $|# $/.test(text.slice(-3));) {
+        m.run(1e6);
+        if (m.waiting) m.sleep(500000);
+      }
+      end = 'part of the installer failed';
+      break;
+    }
     const stop = text.match(/Kernel panic|emergency mode|emergency shell|dracut:\/#| login: |Freezing execution|Please make a selection|Text mode/);
     if (stop) { end = `reached "${stop[0]}"`; for (let i = 0; i < 2000; i++) m.run(1e6); break; }
     if (m.halted) { end = 'the machine halted'; break; }

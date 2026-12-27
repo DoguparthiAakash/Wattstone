@@ -8,7 +8,10 @@
 #define SYS_write      64
 #define SYS_exit       93
 #define SYS_nanosleep 101
+#define SYS_fsync      82
 #define SYS_clone     220
+#define SYS_execve    221
+#define SYS_lseek      62
 #define SYS_wait4     260
 #define SIGCHLD        17
 #define O_RDWR          2
@@ -84,6 +87,27 @@ void _start(void)
     check(syscall(SYS_wait4, child, &status, 0, 0) == child && status == 0, "child float\n");
     check(sum + x == 5.0, "float\n");
     print("wattstone-desktop: fpu ok\n");
+
+    /* A hard disk, if there is a writable one: write, flush, read back. */
+    long disk = syscall(SYS_openat, -100, "/dev/vda", O_RDWR, 0);
+    static unsigned char block[4096], back[4096];
+    for (int i = 0; i < 4096; i++) block[i] = i * 7 + 1;
+    if (disk >= 0 && syscall(SYS_lseek, disk, 1 << 20, 0, 0) == 1 << 20 &&
+        syscall(SYS_write, disk, block, 4096, 0) == 4096 && syscall(SYS_fsync, disk, 0, 0, 0) == 0) {
+        check(syscall(SYS_lseek, disk, 1 << 20, 0, 0) == 1 << 20 &&
+              syscall(SYS_read, disk, back, 4096, 0) == 4096 && back[4095] == block[4095], "disk read back\n");
+        print("wattstone-desktop: disk written\n");
+    }
+
+    /* The AI library's test, as its own program. */
+    child = syscall(SYS_clone, SIGCHLD, 0, 0, 0);
+    check(child >= 0, "fork\n");
+    if (child == 0) {
+        static char *const arguments[] = {"/wsai_test", 0};
+        syscall(SYS_execve, "/wsai_test", arguments, 0, 0);
+        syscall(SYS_exit, 1, 0, 0, 0);
+    }
+    check(syscall(SYS_wait4, child, &status, 0, 0) == child && status == 0, "wsai\n");
 
     /* Text and a red, green and blue bar on the screen (the first console). */
     long tty = syscall(SYS_openat, -100, "/dev/tty1", O_RDWR, 0);

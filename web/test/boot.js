@@ -67,6 +67,7 @@ async function main() {
   const m = new Machine({
     ramSize: 256 << 20,
     disk: source,
+    hdd: mode === 'desktop' ? new OverlayDisk(8 << 20) : null,
     output: (c) => { text += String.fromCharCode(c); process.stdout.write(Buffer.from([c])); },
     onExit: (code) => { exit = code; },
     onTestInput: () => m.input([0x6F, 0x6B, 0x0A]),
@@ -79,7 +80,7 @@ async function main() {
     Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel, cmdline: 'console=ttyS0,115200 earlycon' });
   } else if (mode === 'desktop') {
     Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: await Boot.unwrapKernel(fs.readFileSync(file)),
-                         cmdline: 'console=ttyS0,115200 earlycon', screen: { width: 1024, height: 768 } });
+                         cmdline: 'console=ttyS0,115200 earlycon', hdd: true, screen: { width: 1024, height: 768 } });
   } else if (mode === 'uefi' || mode === 'setup') {
     Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: fs.readFileSync(file), disk: !!source,
                          cmdline: 'console=ttyS0,115200 earlycon', screen: { width: 1024, height: 768 } });
@@ -122,6 +123,13 @@ async function main() {
   console.log(`\n[${mode}] ${(m.instret / 1e6).toFixed(1)} million instructions in ${seconds.toFixed(1)} s`);
   let ok = booting ? text.includes(goal)
     : exit === 0 && text.includes(mode === 'sbi' ? 'payload: all checks passed' : 'interrupts and serial port verified');
+  if (desktop && ok && !text.includes('wsai: TPU matrix multiply ok')) { ok = false; console.log('no AI result'); }
+  if (mode === 'desktop' && ok) {
+    const written = m.hdd.disk.read(1 << 20, 4096);
+    if (!text.includes('wattstone-desktop: disk written') || written[1] !== 8 || written[4095] !== ((4095 * 7 + 1) & 255)) {
+      ok = false; console.log('the hard disk was not written');
+    }
+  }
   if (desktop && ok) {
     for (const event of ['1 30 1', '1 30 0', '3 0 16384', '3 1 16384', '1 272 1', '1 272 0'])
       if (!text.includes(`wattstone-input: ${event}`)) { ok = false; console.log(`missing input event ${event}`); }
@@ -132,6 +140,14 @@ async function main() {
     let lit = 0;                          // console text above the bars
     for (let y = 0; y < 600; y++) for (let x = 0; x < 640; x++) if (pixel(x, y)) lit++;
     console.log(`console pixels lit: ${lit}`);
+    if (lit < 500) ok = false;
+  }
+  if (mode === 'setup' && ok) {             // the firmware draws on the screen too
+    const fb = m.framebuffer;
+    let lit = 0;
+    for (let i = 0; i < fb.width * fb.height; i++)
+      if (m.ram32[((fb.address - 0x80000000) >> 2) + i] & 0xFFFFFF) lit++;
+    console.log(`firmware pixels lit: ${lit}`);
     if (lit < 500) ok = false;
   }
   console.log(ok ? 'PASS' : `FAIL (exit ${exit}, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv})`);

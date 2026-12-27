@@ -37,5 +37,5 @@ jobs:
         run: |
           fw=
           if [ ${{ matrix.how }} = uefi ]; then fw=/tmp/uboot-out/u-boot.bin; fi
-          # Runs on past "Starting installer" to see what the installer shows.
+          # Runs on past "Starting installer", with a blank hard disk attached.
           MINUTES=180 node --max-old-space-size=4096 web/test/distro.js /tmp/rocky.iso $fw

@@ -21,7 +21,17 @@ fi
 "${USER_CROSS}gcc" $ABI -O2 -static -ffreestanding -nostdlib \
     -fno-tree-loop-distribute-patterns -Wl,--no-relax "$INIT" -o "$OUT/userinit"
 
+# The graphical test also runs the AI library's own test, against the C library.
+EXTRA=
+if [ "${3:-}" = desktop ]; then
+    "${CROSS}gcc" -O2 -static "$HERE/../ai/wsai.c" "$HERE/../ai/wsai_test.c" -o "$OUT/wsai_test"
+    EXTRA="dir /proc 755 0 0
+nod /dev/mem 600 0 0 c 1 1
+file /wsai_test $OUT/wsai_test 755 0 0"
+fi
+
 cat > "$OUT/initramfs.list" <<LIST
+$EXTRA
 dir /dev 755 0 0
 nod /dev/console 600 0 0 c 5 1
 nod /dev/vda 600 0 0 b 254 0

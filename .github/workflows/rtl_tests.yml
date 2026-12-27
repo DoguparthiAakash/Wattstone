@@ -52,6 +52,8 @@ jobs:
           CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
           node web/test/boot.js selftest
           node web/test/boot.js sbi
+          node web/test/boot.js state
+          (cd sw/ai && python3 test_wsai.py)
           node web/test/boot.js linux hw/sim/linux/Image
           mkdir -p /tmp/cd/boot/grub
           cp hw/sim/linux/Image /tmp/cd/boot/vmlinux
