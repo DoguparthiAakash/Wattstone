@@ -3,6 +3,7 @@
  * on the framebuffer and reports keyboard and pointer events on the serial
  * console. Raw system calls, no C library.
  */
+#define SYS_mount      40
 #define SYS_openat     56
 #define SYS_lseek      62
 #define SYS_read       63
@@ -86,8 +87,16 @@ void _start(void)
     check(sum + x == 5.0, "float\n");
     print("wattstone-desktop: fpu ok\n");
 
-    /* A red, green and blue bar across the top of the screen. */
+    /* Let the drivers' own device nodes appear in /dev. */
+    syscall(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0);
+
+    /* A red, green and blue bar near the bottom of the screen. */
     long fb = syscall(SYS_openat, -100, "/dev/fb0", O_RDWR, 0);
+    if (fb < 0) {
+        print("wattstone-desktop: error");
+        number(fb);
+        print("\n");
+    }
     check(fb >= 0, "no /dev/fb0\n");
     static unsigned int line[1024];
     for (int i = 0; i < 1024; i++)
