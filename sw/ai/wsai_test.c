@@ -12,10 +12,11 @@
 int main(void)
 {
     const size_t rows = 11, inner = 2100, cols = 13;
-    mount("proc", "/proc", "proc", 0, "");            /* already mounted on a real system */
+    mount("proc", "/proc", "proc", 0, "");            /* both already mounted on a real system, */
+    mount("sysfs", "/sys", "sysfs", 0, "");           /* which keeps the device tree in the second */
     wsai *device = wsai_open();
     if (!device) {
-        puts("wsai: FAIL cannot open the device");
+        perror("wsai: FAIL cannot open the device");
         return 1;
     }
     int8_t *a = malloc(rows * inner), *b = malloc(inner * cols);

@@ -26,6 +26,7 @@ EXTRA=
 if [ "${3:-}" = desktop ]; then
     "${CROSS}gcc" -O2 -static "$HERE/../ai/wsai.c" "$HERE/../ai/wsai_test.c" -o "$OUT/wsai_test"
     EXTRA="dir /proc 755 0 0
+dir /sys 755 0 0
 nod /dev/mem 600 0 0 c 1 1
 file /wsai_test $OUT/wsai_test 755 0 0"
 fi
