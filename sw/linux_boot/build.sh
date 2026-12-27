@@ -32,7 +32,6 @@ file /wsai_test $OUT/wsai_test 755 0 0"
 fi
 
 cat > "$OUT/initramfs.list" <<LIST
-$EXTRA
 dir /dev 755 0 0
 nod /dev/console 600 0 0 c 5 1
 nod /dev/vda 600 0 0 b 254 0
@@ -41,6 +40,7 @@ dir /dev/input 755 0 0
 nod /dev/input/event0 600 0 0 c 13 64
 nod /dev/input/event1 600 0 0 c 13 65
 file /init $OUT/userinit 755 0 0
+$EXTRA
 LIST
 
 kmake() { make -C "$LINUX" O="$OUT" ARCH=riscv CROSS_COMPILE="$CROSS" "$@"; }
