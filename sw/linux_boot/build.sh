@@ -19,7 +19,7 @@ if [ "${3:-}" = desktop ]; then
 fi
 
 "${USER_CROSS}gcc" $ABI -O2 -static -ffreestanding -nostdlib \
-    -fno-tree-loop-distribute-patterns "$INIT" -o "$OUT/userinit"
+    -fno-tree-loop-distribute-patterns -Wl,--no-relax "$INIT" -o "$OUT/userinit"
 
 cat > "$OUT/initramfs.list" <<LIST
 dir /dev 755 0 0
