@@ -27,3 +27,13 @@ so Linux needs `CONFIG_DRM_SIMPLEDRM`) and a virtio keyboard and pointer
 (`CONFIG_VIRTIO_INPUT`, `CONFIG_VIRTIO_MMIO`). The model also has F and D
 floating point (`fpu.js`). None of these are in the SystemVerilog yet.
 There is no 3D acceleration, and no writable disk.
+
+## UEFI firmware
+
+`sw/firmware/uboot/build.sh <U-Boot v2026.10 tree> <out>` builds U-Boot
+(GPL-2.0, built from its own sources) to run under OpenSBI. Choose the
+resulting `u-boot.bin` in the page to boot an ISO through UEFI, or to open the
+`eficonfig` setup menu. There is no legacy BIOS; that exists only on x86.
+
+    node web/test/boot.js setup <u-boot.bin>
+    node web/test/boot.js uefi  <u-boot.bin> <file.iso>
