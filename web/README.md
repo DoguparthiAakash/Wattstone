@@ -5,7 +5,7 @@ A JavaScript model of the chip in `hw/rtl`, with a web page to boot software on 
 It follows the RTL's memory map and device registers, but it is an
 instruction-level model: it does not reproduce timing, and passing here is not
 proof that the hardware passes. It adds one thing the chip does not have, a
-read-only virtio disk for ISO images. There is no floating-point unit.
+read-only virtio disk for ISO images. It also has an FPU, which the chip does not yet have.
 
 ## Run it
 
