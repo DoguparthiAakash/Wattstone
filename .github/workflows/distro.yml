@@ -1,0 +1,40 @@
+name: Distribution boot (diagnostic)
+
+# Downloads a real distribution ISO and boots it on the JavaScript model to see
+# how far it gets. Slow, so it only runs when asked or when this file changes.
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/distro.yml"]
+
+jobs:
+  rocky:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [kernel, uefi]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu flex bison bc libssl-dev libgnutls28-dev uuid-dev
+      - name: Build the firmware
+        run: |
+          git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
+          git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
+          CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          if [ ${{ matrix.how }} = uefi ]; then
+            git clone -q --depth 1 --branch v2026.10 https://github.com/u-boot/u-boot /tmp/u-boot
+            test "$(git -C /tmp/u-boot rev-parse HEAD)" = 5508406582f6f7120dce0c4b3059819a41788db2
+            sw/firmware/uboot/build.sh /tmp/u-boot /tmp/uboot-out > /dev/null
+          fi
+      - name: Download Rocky Linux 10 (riscv64) boot.iso
+        run: |
+          curl -fsSL --retry 3 -o /tmp/rocky.iso https://download.rockylinux.org/pub/rocky/10/BaseOS/riscv64/os/images/boot.iso
+          ls -l /tmp/rocky.iso
+          sha256sum /tmp/rocky.iso
+      - name: Boot it
+        run: |
+          fw=
+          if [ ${{ matrix.how }} = uefi ]; then fw=/tmp/uboot-out/u-boot.bin; fi
+          MINUTES=60 node --max-old-space-size=4096 web/test/distro.js /tmp/rocky.iso $fw
