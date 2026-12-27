@@ -21,7 +21,13 @@ Object.assign(KEYS, { MetaLeft: 125, MetaRight: 126, ContextMenu: 127 });
 function attachScreen(canvas, send) {
   const context = canvas.getContext('2d');
   const held = new Set(), buttons = new Set();
-  const key = (code, down) => send({ type: 'key', code, down });
+  // `text` is what a serial console would receive, for before Linux drives the keyboard.
+  const key = (code, down, text) => send({ type: 'key', code, down, text });
+  const SERIAL = { Enter: '\r', Backspace: '\b', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A',
+    ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
+  const serial = (e) => e.ctrlKey && /^[a-z]$/i.test(e.key)
+    ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64)
+    : SERIAL[e.key] || (e.key.length === 1 ? e.key : '');
   const release = () => {
     for (const code of held) key(code, false);
     for (const n of buttons) send({ type: 'button', n, down: false });
@@ -36,7 +42,7 @@ function attachScreen(canvas, send) {
     const code = KEYS[e.code];
     if (!code) return;
     e.preventDefault();
-    if (!e.repeat) { held.add(code); key(code, true); }
+    held.add(code); key(code, true, serial(e));
   });
   canvas.addEventListener('keyup', (e) => {
     const code = KEYS[e.code];

@@ -41,6 +41,7 @@ button:disabled { opacity: .45; cursor: default; }
 #displayBox[hidden] { display: none; }
 #displayBox:fullscreen { justify-content: center; align-items: center; background: #000; padding: 8px; }
 #displayBox:fullscreen #display { width: min(100%, 130vh); }
+label.check { display: flex; flex-direction: row; align-items: center; gap: 6px; }
 .cursor { outline: 1px solid var(--screen-fg); }
 #status { font: 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 #report.bad { color: var(--bad); }
@@ -65,6 +66,12 @@ button:disabled { opacity: .45; cursor: default; }
       <button class="primary" id="boot">Boot</button>
     </div>
     <div class="row">
+      <label class="grow">UEFI firmware, optional (u-boot.bin)<input type="file" id="firmware"></label>
+      <label class="check"><input type="checkbox" id="setup"> Open firmware setup</label>
+      <button id="uefi" disabled>Start with UEFI</button>
+    </div>
+    <p class="muted">UEFI starts the ISO from its own boot loader, using the memory size set above (512 MB if not shown). There is no legacy BIOS: that exists only on x86.</p>
+    <div class="row">
       <button id="selftest">Run chip self-test</button>
       <button id="sbi">Boot firmware test</button>
       <button id="stop" disabled>Stop</button>
@@ -85,7 +92,7 @@ button:disabled { opacity: .45; cursor: default; }
     <button>Send</button>
   </form>
 
-  <p class="muted">This is an instruction-level model, not the hardware itself. The floating-point unit, screen, keyboard, mouse and read-only disk exist only here, not yet in the chip. It runs a few tens of millions of instructions a second, so a full distribution takes a long time to start and a graphical desktop is very slow. There is no 3D acceleration. Includes OpenSBI (BSD-2-Clause).</p>
+  <p class="muted">This is an instruction-level model, not the hardware itself. The floating-point unit, screen, keyboard, mouse and read-only disk exist only here, not yet in the chip. It runs a few tens of millions of instructions a second, so a full distribution takes a long time to start and a graphical desktop is very slow. There is no 3D acceleration. Includes OpenSBI (BSD-2-Clause). The optional UEFI firmware is U-Boot (GPL-2.0).</p>
 </main>
 <script src="term.js"></script>
 <script src="screen.js"></script>
@@ -182,6 +189,15 @@ $('boot').onclick = () => {
 // The built-in programs replace the worker, so an inspected ISO must be read again.
 for (const mode of ['selftest', 'sbi'])
   $(mode).onclick = () => { boot({ type: 'boot', mode }); if (found) { found = null; $('options').hidden = true; $('file').value = ''; report('No file chosen.'); } };
+$('firmware').onchange = () => { $('uefi').disabled = !$('firmware').files[0]; };
+$('uefi').onclick = () => {
+  const disk = $('file').files[0] || null;
+  boot({ type: 'boot', mode: 'uefi', ram: +$('ram').value, firmware: $('firmware').files[0], disk, setup: $('setup').checked });
+  // The new worker has not read the ISO; choose it again to boot its kernel directly.
+  found = null; $('options').hidden = true;
+  report(disk ? `Starting UEFI firmware with ${disk.name}.` : 'Starting UEFI firmware without a disk.');
+  $('screen').focus({ preventScroll: true });
+};
 $('stop').onclick = () => worker && worker.postMessage({ type: 'stop' });
 $('send').onsubmit = (e) => { e.preventDefault(); send($('line').value + '\r'); $('line').value = ''; };
 

@@ -16,7 +16,17 @@ const blob = (name) => Uint8Array.from(atob(self.WattstoneBlobs[name]), (c) => c
 const fileBytes = (file) => new Uint8Array(new FileReaderSync().readAsArrayBuffer(file));
 const reader = (file) => ({ size: file.size, read: (o, n) => fileBytes(file.slice(o, o + n)) });
 
+let setup = 0, seen = '';
+// "Firmware setup": stop U-Boot's countdown, then open its UEFI menu.
+function watch() {
+  if (!setup) return;
+  seen = (seen + String.fromCharCode(...out)).slice(-400);
+  if (setup === 1 && seen.includes('Hit any key')) { machine.input([0x20]); setup = 2; seen = ''; }
+  else if (setup === 2 && seen.includes('=> ')) { machine.input(new TextEncoder().encode('eficonfig\r')); setup = 0; }
+}
+
 function flush() {
+  watch();
   if (out.length) postMessage({ type: 'out', bytes: Uint8Array.from(out) });
   out = [];
 }
@@ -103,10 +113,15 @@ async function inspect(file) {
 async function boot(request) {
   generation++;
   out = [];
+  setup = request.setup ? 1 : 0; seen = '';
   if (request.mode === 'selftest') {
     create(16, null).load(blob('firmware'), 0x80000000);
   } else if (request.mode === 'sbi') {
     WattstoneBoot.loadSystem(create(64, null), { opensbi: blob('opensbi'), kernel: blob('payload') });
+  } else if (request.mode === 'uefi') {
+    const disk = request.disk && reader(request.disk);
+    WattstoneBoot.loadSystem(create(request.ram, disk), { opensbi: blob('opensbi'),
+      kernel: fileBytes(request.firmware), cmdline: 'console=ttyS0,115200 earlycon', disk: !!disk, screen: SCREEN });
   } else {
     let kernel, initrd = null, disk = null;
     if (request.mode === 'iso') {
@@ -136,7 +151,11 @@ onmessage = async ({ data }) => {
     if (data.type === 'inspect') postMessage({ type: 'inspected', result: await inspect(data.file) });
     else if (data.type === 'boot') await boot(data);
     else if (data.type === 'input' && machine) machine.input(data.bytes);
-    else if (data.type === 'key' && machine) machine.key(data.code, data.down);
+    else if (data.type === 'key' && machine) {
+      // Until a driver runs the keyboard (firmware, boot menu), type on the serial port.
+      if (machine.keyboard.status & 4) machine.key(data.code, data.down);
+      else if (data.down && data.text) machine.input(new TextEncoder().encode(data.text));
+    }
     else if (data.type === 'pointer' && machine) machine.pointerMove(data.x, data.y);
     else if (data.type === 'button' && machine) machine.button(data.n, data.down);
     else if (data.type === 'wheel' && machine) machine.wheel(data.clicks);

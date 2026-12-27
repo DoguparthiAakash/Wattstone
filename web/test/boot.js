@@ -4,6 +4,8 @@
 //   node boot.js linux <Image> [text]     Linux, until `text` is printed
 //   node boot.js iso <file.iso> [text]    the first RISC-V kernel on an ISO
 //   node boot.js desktop <Image>          screen, keyboard and pointer
+//   node boot.js uefi <u-boot.bin> <iso>  the desktop test, started by UEFI
+//   node boot.js setup <u-boot.bin>       the firmware's UEFI setup menu
 // Needs the files from web/build.sh.
 'use strict';
 const fs = require('fs');
@@ -16,11 +18,13 @@ const dist = (name) => fs.readFileSync(path.join(__dirname, '..', 'dist', name))
 const LIMIT = 3e9;                       // timer ticks, traps included
 
 async function main() {
-  const [mode, file, marker = 'wattstone-init: done'] = process.argv.slice(2);
+  const [mode, file, extra] = process.argv.slice(2);
+  const marker = extra || 'wattstone-init: done';
+  const image = mode === 'uefi' ? extra : mode === 'iso' ? file : null;
   let text = '', exit = null;
   let source = null;
-  if (mode === 'iso') {
-    const fd = fs.openSync(file, 'r');
+  if (image) {
+    const fd = fs.openSync(image, 'r');
     const read = (offset, length) => {
       const b = Buffer.alloc(length);
       return new Uint8Array(b.buffer, b.byteOffset, fs.readSync(fd, b, 0, length, offset));
@@ -43,6 +47,9 @@ async function main() {
   } else if (mode === 'desktop') {
     Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: await Boot.unwrapKernel(fs.readFileSync(file)),
                          cmdline: 'console=ttyS0,115200 earlycon', screen: { width: 1024, height: 768 } });
+  } else if (mode === 'uefi' || mode === 'setup') {
+    Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: fs.readFileSync(file), disk: !!source,
+                         cmdline: 'console=ttyS0,115200 earlycon', screen: { width: 1024, height: 768 } });
   } else if (mode === 'iso') {
     const found = await Iso.inspectIso({ size: source.size, read: async (o, n) => source.read(o, n) });
     if (!found) throw new Error('not an ISO 9660 image');
@@ -59,12 +66,17 @@ async function main() {
   } else throw new Error('unknown mode');
 
   const start = Date.now();
-  const desktop = mode === 'desktop';
-  const booting = mode === 'linux' || mode === 'iso' || desktop;
-  const goal = desktop ? 'wattstone-desktop: done' : marker;
+  const desktop = mode === 'desktop' || mode === 'uefi';
+  const booting = mode === 'linux' || mode === 'iso' || mode === 'setup' || desktop;
+  const goal = desktop ? 'wattstone-desktop: done' : mode === 'setup' ? 'UEFI Maintenance Menu' : marker;
+  let stopped = false, asked = false;
   let typed = false;
   while (exit === null && m.mtime < LIMIT && !(booting && (text.includes(goal) || text.includes('Kernel panic') || text.includes(': FAIL ')))) {
     m.run(1e6);
+    if (mode === 'setup' && !stopped && text.includes('Hit any key')) { stopped = true; m.input([0x20]); }
+    if (mode === 'setup' && stopped && !asked && text.includes('=> ')) {
+      asked = true; m.input(Buffer.from('eficonfig\r'));
+    }
     if (desktop && !typed && text.includes('wattstone-desktop: ready')) {
       typed = true;                      // type "a", move to the middle, click
       m.key(30, true); m.key(30, false);

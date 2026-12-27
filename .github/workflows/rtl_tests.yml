@@ -78,3 +78,41 @@ jobs:
           name: linux-boot-log
           path: hw/sim/linux.log
           if-no-files-found: ignore
+
+  uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu flex bison bc libssl-dev libgnutls28-dev uuid-dev genisoimage dosfstools mtools
+      - name: Fetch OpenSBI v1.9, U-Boot v2026.10 and Linux v6.18.71 (pinned)
+        run: |
+          git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
+          git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
+          git clone -q --depth 1 --branch v2026.10 https://github.com/u-boot/u-boot /tmp/u-boot
+          test "$(git -C /tmp/u-boot rev-parse HEAD)" = 5508406582f6f7120dce0c4b3059819a41788db2
+          git clone -q --depth 1 --branch v6.18.71 https://github.com/gregkh/linux /tmp/linux
+          test "$(git -C /tmp/linux rev-parse HEAD)" = 68322516d3972657bbf338e17fd1dcad276aa2ad
+      - name: Build the firmware and a UEFI-bootable test ISO
+        run: |
+          sw/firmware/uboot/build.sh /tmp/u-boot /tmp/uboot-out
+          CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
+          mkdir -p /tmp/cd
+          truncate -s 24M /tmp/cd/efiboot.img
+          mkfs.vfat /tmp/cd/efiboot.img
+          mmd -i /tmp/cd/efiboot.img ::/EFI ::/EFI/BOOT
+          mcopy -i /tmp/cd/efiboot.img /tmp/desktop/arch/riscv/boot/Image ::/EFI/BOOT/BOOTRISCV64.EFI
+          genisoimage -quiet -R -J -eltorito-alt-boot -e efiboot.img -no-emul-boot -o /tmp/uefi.iso /tmp/cd
+      - name: UEFI boot and setup menu on the JavaScript model
+        timeout-minutes: 15
+        run: |
+          node web/test/boot.js setup /tmp/uboot-out/u-boot.bin
+          node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso
+      - name: Firmware and test ISO to try in the web page
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattstone-uefi
+          path: |
+            /tmp/uboot-out/u-boot.bin
+            /tmp/uefi.iso
