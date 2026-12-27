@@ -6,8 +6,7 @@ module tb_fpu;
     logic        clk = 0, rst_n = 0, start = 0;
     logic [31:0] ins;
     logic [2:0]  frm;
-    logic [63:0] fa, fb, fc, ix, expected;
-    logic [4:0]  expected_flags;
+    logic [63:0] fa, fb, fc, ix;
     wire         legal, to_int, done;
     wire  [63:0] result;
     wire  [4:0]  flags;
@@ -19,14 +18,27 @@ module tb_fpu;
     initial begin
         string path;
         int    fd, count = 0, failures = 0, waited;
+        // Read into variables of their own: the simulator may not notice that
+        // $fscanf changed a signal that drives logic.
+        logic [31:0] v_ins;
+        logic [2:0]  v_frm;
+        logic [63:0] v_a, v_b, v_c, v_x, expected;
+        logic [4:0]  expected_flags;
         if (!$value$plusargs("vectors=%s", path)) $fatal(1, "need +vectors=");
         fd = $fopen(path, "r");
         if (fd == 0) $fatal(1, "cannot open vectors");
         repeat (3) @(negedge clk);
         rst_n = 1;
         while ($fscanf(fd, "%h %h %h %h %h %h %h %h\n",
-                       ins, frm, fa, fb, fc, ix, expected, expected_flags) == 8) begin
+                       v_ins, v_frm, v_a, v_b, v_c, v_x, expected, expected_flags) == 8) begin
             @(negedge clk);
+            ins = v_ins;
+            frm = v_frm;
+            fa  = v_a;
+            fb  = v_b;
+            fc  = v_c;
+            ix  = v_x;
+            #1;
             if (!legal) $fatal(1, "vector %0d: %h not legal", count, ins);
             start = 1;
             @(negedge clk);
