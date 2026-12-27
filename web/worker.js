@@ -1,9 +1,10 @@
 // Runs the chip off the page's main thread.
 // Copyright the Wattstone authors. Apache License 2.0.
 'use strict';
-importScripts('fpu.js', 'wattstone.js', 'boot.js', 'iso.js', 'dist/blobs.js');
+importScripts('fpu.js', 'wattstone.js', 'boot.js', 'iso.js', 'zip.js', 'snapshot.js', 'dist/blobs.js');
 
 let machine = null, iso = null, generation = 0, out = [];
+let last = null, ran = 0, running = false;    // last start request, seconds run
 let schedule;
 {
   const channel = new MessageChannel();
@@ -50,34 +51,48 @@ function frame(m) {
   postMessage({ type: 'frame', width: fb.width, height: fb.height, pixels: out.buffer }, [out.buffer]);
 }
 
-function create(ramMB, disk) {
+function create(ramMB, cd, hdd) {
   machine = null;                          // let the old memory be freed
   machine = new Wattstone.Machine({
     ramSize: ramMB * 1048576,
-    disk,
+    disk: cd,
+    hdd,
     pagedTick: 1 / 8,
     output: (c) => out.push(c),
-    onExit: (code) => { flush(); postMessage({ type: 'exit', code }); },
+    onExit: (code) => { running = false; flush(); postMessage({ type: 'exit', code }); },
     onTestInput: () => machine.input([0x6F, 0x6B, 0x0A]),
   });
   return machine;
 }
 
+// The hard disk: none, blank, a raw image, or one saved by this page.
+async function hardDisk(file, gigabytes) {
+  const size = gigabytes * 1073741824;
+  if (!file) return size ? new Wattstone.OverlayDisk(size) : null;
+  if (/\.zip$/i.test(file.name))
+    return WattstoneSnapshot.loadDisk(WattstoneSnapshot.streamReader(await WattstoneZip.unzip(file)),
+      (saved) => new Wattstone.OverlayDisk(saved));
+  return new Wattstone.OverlayDisk(Math.max(size, Math.ceil(file.size / 512) * 512), reader(file));
+}
+
+function halt() { generation++; running = false; }
+
 function start() {
   const mine = ++generation, m = machine;
+  running = true;
   frameSum = null;
-  let last = performance.now(), report = last, lastCount = 0;
-  const began = last;
+  let then = performance.now(), report = then, lastCount = m.instret;
   const tick = () => {
     if (mine !== generation || m.halted) return;
     let now = performance.now();
-    if (m.waiting) m.sleep(Math.round((now - last) * 50000));   // 50 MHz timer
-    last = now;
+    if (m.waiting) m.sleep(Math.round((now - then) * 50000));   // 50 MHz timer
+    ran += (now - then) / 1000;
+    then = now;
     try {
       const stop = now + 25;
       do m.run(100000); while (!m.waiting && !m.halted && performance.now() < stop);
     } catch (e) {
-      flush();
+      halt(); flush();
       postMessage({ type: 'error', message: `The simulator stopped: ${e.message}` });
       return;
     }
@@ -86,7 +101,7 @@ function start() {
     if (now - frameAt > 100) { frame(m); frameAt = now; }
     if (!m.halted && now - report > 500) {
       postMessage({ type: 'status', instret: m.instret, mips: (m.instret - lastCount) / (now - report) / 1000,
-                    idle: m.waiting, seconds: (now - began) / 1000 });
+                    idle: m.waiting, seconds: ran });
       report = now; lastCount = m.instret;
     }
     if (!m.halted) schedule(tick, m.waiting ? 10 : 0);
@@ -112,56 +127,98 @@ async function inspect(file) {
   return { type: 'file', kind: id.kind, arch: id.arch };
 }
 
-async function boot(request) {
-  generation++;
-  out = [];
+// Power on. `keepDisk` is the hard disk to keep across a reset.
+async function boot(request, keepDisk) {
+  halt();
+  out = []; ran = 0;
+  last = request;
   setup = request.setup ? 1 : 0; seen = '';
   if (request.mode === 'selftest') {
-    create(16, null).load(blob('firmware'), 0x80000000);
+    create(16, null, null).load(blob('firmware'), 0x80000000);
   } else if (request.mode === 'sbi') {
-    WattstoneBoot.loadSystem(create(64, null), { opensbi: blob('opensbi'), kernel: blob('payload') });
-  } else if (request.mode === 'uefi') {
-    const disk = request.disk && reader(request.disk);
-    WattstoneBoot.loadSystem(create(request.ram, disk), { opensbi: blob('opensbi'),
-      kernel: fileBytes(request.firmware), cmdline: 'console=ttyS0,115200 earlycon', disk: !!disk, screen: SCREEN });
+    WattstoneBoot.loadSystem(create(64, null, null), { opensbi: blob('opensbi'), kernel: blob('payload') });
   } else {
-    let kernel, initrd = null, disk = null;
-    if (request.mode === 'iso') {
-      if (!iso) throw new Error('Choose the ISO again.');
-      const entry = iso.found.kernels[request.index];
-      const read = (f) => iso.found.read(f);
-      kernel = await read(entry.file);
-      if (entry.initrd) initrd = await read(entry.initrd);
-      disk = reader(iso.file);
+    const cd = request.cd ? reader(request.cd) : null;
+    const hdd = keepDisk !== undefined ? keepDisk : await hardDisk(request.hddFile, request.hddSize);
+    let kernel, initrd = null, cmdline = request.cmdline;
+    if (request.mode === 'uefi') {
+      kernel = fileBytes(request.firmware);
+      cmdline = 'console=ttyS0,115200 earlycon';
     } else {
-      kernel = fileBytes(request.kernel);
-      if (request.initrd) initrd = fileBytes(request.initrd);
+      if (request.mode === 'iso') {
+        if (!iso) throw new Error('Choose the CD image again.');
+        const entry = iso.found.kernels[request.index];
+        kernel = await iso.found.read(entry.file);
+        if (entry.initrd) initrd = await iso.found.read(entry.initrd);
+      } else {
+        kernel = fileBytes(request.kernel);
+        if (request.initrd) initrd = fileBytes(request.initrd);
+      }
+      kernel = await WattstoneBoot.unwrapKernel(kernel);
+      const id = WattstoneBoot.identify(kernel);
+      if (id.arch !== 'riscv64')
+        throw new Error(`That is not a 64-bit RISC-V kernel${id.arch ? ` (it is for ${id.arch})` : ''}.`);
     }
-    kernel = await WattstoneBoot.unwrapKernel(kernel);
-    const id = WattstoneBoot.identify(kernel);
-    if (id.arch !== 'riscv64')
-      throw new Error(`That is not a 64-bit RISC-V kernel${id.arch ? ` (it is for ${id.arch})` : ''}.`);
-    WattstoneBoot.loadSystem(create(request.ram, disk),
-      { opensbi: blob('opensbi'), kernel, initrd, cmdline: request.cmdline, disk: !!disk, screen: SCREEN });
+    WattstoneBoot.loadSystem(create(request.ram, cd, hdd), { opensbi: blob('opensbi'), kernel, initrd, cmdline,
+      disk: !!cd, hdd: !!hdd, screen: SCREEN });
   }
-  postMessage({ type: 'running', screen: !!machine.framebuffer });
+  postMessage({ type: 'running', screen: !!machine.framebuffer, hdd: !!machine.hdd.disk });
   start();
+}
+
+async function restore({ state, cd, hddFile }) {
+  halt();
+  out = []; ran = 0; setup = 0; machine = null; last = null;
+  const read = WattstoneSnapshot.streamReader(await WattstoneZip.unzip(state));
+  await WattstoneSnapshot.load(read, (header) => {
+    if (header.cdSize && (!cd || cd.size !== header.cdSize))
+      throw new Error('This state was saved with a CD image. Choose the same one, then restore again.');
+    if (header.hddBaseSize && (!hddFile || hddFile.size !== header.hddBaseSize))
+      throw new Error('This state was saved with a hard disk image. Choose the same one, then restore again.');
+    const hdd = header.hddSize
+      ? new Wattstone.OverlayDisk(header.hddSize, header.hddBaseSize ? reader(hddFile) : null) : null;
+    return create(header.ramSize / 1048576, header.cdSize ? reader(cd) : null, hdd);
+  });
+  postMessage({ type: 'running', screen: !!machine.framebuffer, hdd: !!machine.hdd.disk });
+  start();
+}
+
+// Pack the machine or its hard disk into a file for the page to offer.
+async function save(what) {
+  const resume = running;
+  halt();
+  try {
+    const parts = what === 'state' ? WattstoneSnapshot.save(machine) : WattstoneSnapshot.saveDisk(machine.hdd.disk);
+    const name = what === 'state' ? 'wattstone-state' : 'wattstone-disk';
+    postMessage({ type: 'file', what, filename: `${name}.zip`, data: await WattstoneZip.zip(name, parts) });
+  } finally {
+    if (resume) start();
+  }
 }
 
 onmessage = async ({ data }) => {
   try {
     if (data.type === 'inspect') postMessage({ type: 'inspected', result: await inspect(data.file) });
     else if (data.type === 'boot') await boot(data);
-    else if (data.type === 'input' && machine) machine.input(data.bytes);
-    else if (data.type === 'key' && machine) {
+    else if (data.type === 'restore') await restore(data);
+    else if (data.type === 'stop') { halt(); flush(); postMessage({ type: 'stopped' }); }
+    else if (!machine) return;
+    else if (data.type === 'pause') { halt(); flush(); postMessage({ type: 'paused' }); }
+    else if (data.type === 'resume') { if (!running && !machine.halted) start(); }
+    else if (data.type === 'reset') { if (last) await boot(last, machine.hdd.disk); }
+    else if (data.type === 'save') await save(data.what);
+    else if (data.type === 'input') machine.input(data.bytes);
+    else if (data.type === 'key') {
       // Until a driver runs the keyboard (firmware, boot menu), type on the serial port.
       if (machine.keyboard.status & 4) machine.key(data.code, data.down);
       else if (data.down && data.text) machine.input(new TextEncoder().encode(data.text));
     }
-    else if (data.type === 'pointer' && machine) machine.pointerMove(data.x, data.y);
-    else if (data.type === 'button' && machine) machine.button(data.n, data.down);
-    else if (data.type === 'wheel' && machine) machine.wheel(data.clicks);
-    else if (data.type === 'stop') { generation++; flush(); postMessage({ type: 'stopped' }); }
+    else if (data.type === 'cad') {                       // Ctrl+Alt+Del
+      for (const down of [true, false]) for (const code of [29, 56, 111]) machine.key(code, down);
+    }
+    else if (data.type === 'pointer') machine.pointerMove(data.x, data.y);
+    else if (data.type === 'button') machine.button(data.n, data.down);
+    else if (data.type === 'wheel') machine.wheel(data.clicks);
   } catch (e) {
     postMessage({ type: 'error', message: e.message });
   }

@@ -4,8 +4,17 @@ A JavaScript model of the chip in `hw/rtl`, with a web page to boot software on 
 
 It follows the RTL's memory map and device registers, but it is an
 instruction-level model: it does not reproduce timing, and passing here is not
-proof that the hardware passes. It adds one thing the chip does not have, a
-read-only virtio disk for ISO images, which the chip does not have.
+proof that the hardware passes. It adds things the chip does not have: a CD
+and a hard disk (virtio), a screen, a keyboard and a mouse.
+
+## The page
+
+Set up the machine (CD image, hard disk, memory, firmware), then start the
+CD's kernel or the UEFI firmware. While it runs you can pause, reset, go full
+screen, take a screenshot, **save the whole machine** and resume it later, and
+download the hard disk. Saved states and disks are `.zip` files that this page
+reads back. The CD is not inside them, so choose the same one when restoring.
+The hard disk lives in memory until you download it. There is no network.
 
 ## Run it
 
@@ -16,6 +25,7 @@ read-only virtio disk for ISO images, which the chip does not have.
 
     node web/test/boot.js selftest
     node web/test/boot.js sbi
+    node web/test/boot.js state              # save, restore, carry on
     node web/test/boot.js linux <Image>
     node web/test/boot.js iso <file.iso>
     node web/test/isa.js <riscv-tests ELF files>
@@ -27,7 +37,7 @@ so Linux needs `CONFIG_DRM_SIMPLEDRM`) and a virtio keyboard and pointer
 (`CONFIG_VIRTIO_INPUT`, `CONFIG_VIRTIO_MMIO`). The model also has F and D
 floating point (`fpu.js`). Floating point is also in the chip (`wattcore_fpu.sv`, checked against
 `fpu.js`). The screen, keyboard and pointer are not in the SystemVerilog yet.
-There is no 3D acceleration, and no writable disk.
+There is no 3D acceleration.
 
 ## UEFI firmware
 

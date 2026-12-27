@@ -91,7 +91,41 @@ function streamReader(stream) {
   };
 }
 
-const api = { save, load, streamReader };
+// A hard disk on its own: "WSDISK01", the disk size (8 bytes), then for each
+// non-empty 64 KB piece its number (4 bytes) and its bytes.
+const DISK = 'WSDISK01';
+function* saveDisk(disk) {
+  const start = new Uint8Array(16), view = new DataView(start.buffer);
+  start.set(new TextEncoder().encode(DISK));
+  view.setUint32(8, disk.size % 4294967296, true); view.setUint32(12, disk.size / 4294967296, true);
+  yield start;
+  const last = Math.ceil(disk.size / CHUNK);
+  for (let n = 0; n < last; n++) {
+    if (!disk.chunks.has(n) && !(disk.base && n * CHUNK < disk.base.size)) continue;
+    const chunk = disk.chunks.get(n) || disk.original(n);
+    if (isZero(new Int32Array(chunk.buffer, chunk.byteOffset, CHUNK >> 2))) continue;
+    const number = new Uint8Array(4);
+    new DataView(number.buffer).setUint32(0, n, true);
+    yield number;
+    yield chunk;
+  }
+  yield new Uint8Array([255, 255, 255, 255]);
+}
+
+// `create(size)` returns an empty OverlayDisk to fill.
+async function loadDisk(read, create) {
+  const start = await read(16), view = new DataView(start.buffer, start.byteOffset);
+  if (String.fromCharCode(...start.subarray(0, 8)) !== DISK) throw new Error('This is not a saved Wattstone disk.');
+  const disk = create(view.getUint32(8, true) + view.getUint32(12, true) * 4294967296);
+  for (;;) {
+    const number = await read(4);
+    const n = new DataView(number.buffer, number.byteOffset).getUint32(0, true);
+    if (n === 0xFFFFFFFF) return disk;
+    disk.chunks.set(n, (await read(CHUNK)).slice());
+  }
+}
+
+const api = { save, load, saveDisk, loadDisk, streamReader };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.WattstoneSnapshot = api;
 })(typeof self !== 'undefined' ? self : this);

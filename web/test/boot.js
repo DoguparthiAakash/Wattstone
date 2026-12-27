@@ -16,6 +16,7 @@ const Boot = require('../boot.js');
 const Iso = require('../iso.js');
 
 const Snapshot = require('../snapshot.js');
+const Zip = require('../zip.js');
 
 // Run the firmware test part of the way, save, and finish in a restored copy
 // with a fresh machine. The output must be the same as an uninterrupted run.
@@ -33,9 +34,13 @@ async function stateTest() {
   const copy = await Snapshot.load(Snapshot.streamReader(new Blob([file]).stream()),
     (h) => make(second, { ramSize: h.ramSize, hdd: new OverlayDisk(h.hddSize) }));
   const code = finish(copy);
+  // A hard disk goes out as a .zip and comes back the same.
+  const packed = await Zip.zip('disk.wsdisk', Snapshot.saveDisk(disk));
+  const back = await Snapshot.loadDisk(Snapshot.streamReader(await Zip.unzip(packed)), (size) => new OverlayDisk(size));
   const text = (bytes) => Buffer.from(bytes).toString();
   const ok = code === 0 && first.length > 0 && second.length > 0 && text(first) + text(second) === text(straight) &&
-    String(copy.hdd.disk.read(100000, 3)) === '1,2,3';
+    String(copy.hdd.disk.read(100000, 3)) === '1,2,3' &&
+    back.size === 1 << 20 && String(back.read(100000, 3)) === '1,2,3';
   console.log(`saved state ${(file.length / 1048576).toFixed(1)} MB after ${first.length} characters, ` +
     `${second.length} more after restore\n${ok ? 'PASS' : 'FAIL'}`);
   process.exit(ok ? 0 : 1);
