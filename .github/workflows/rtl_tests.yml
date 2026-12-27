@@ -23,11 +23,8 @@ jobs:
           git -C /tmp/riscv-tests checkout -q d11abcf43810c3f3abcb3e033d4b7de165cd07e7
           git -C /tmp/riscv-tests submodule update --init env
       - run: make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
-      - name: Official tests on the JavaScript model (also F and D, which only it has)
-        run: |
-          # The CSR tests must be built knowing about the FPU that the model has.
-          web/test/build_fp.sh /tmp/riscv-tests /tmp/fp-tests
-          node web/test/isa.js $(ls hw/sim/isa/*.elf | grep -v -- '-p-csr') /tmp/fp-tests/*.elf
+      - name: Official tests on the JavaScript model
+        run: node web/test/isa.js hw/sim/isa/*.elf
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi

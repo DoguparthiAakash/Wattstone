@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
-// RV64IMAC, Zicsr, Zifencei; machine, supervisor and user modes; Sv39 virtual
+// RV64IMAFDC (RV64GC), Zicsr, Zifencei; machine, supervisor and user modes; Sv39 virtual
 // memory; traps, delegation and interrupts.
 // Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
 // so it needs no coherence with the accelerators.
@@ -30,7 +30,7 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK} state_t;
+    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK, FPU} state_t;
     state_t state, ret;            // ret: state to resume after a page walk
     state_t acting;                // the state whose access is being served
     assign acting = (state == WALK) ? ret : state;
@@ -41,6 +41,10 @@ module wattcore #(
     logic [15:0] ir_raw;        // its encoding, for mtval
     logic [15:0] ir_low;        // first half of an instruction split across words
     logic [63:0] regs [32];
+    logic [63:0] fregs [32];
+    logic [1:0]  fs;            // mstatus.FS: 0 off, 3 dirty
+    logic [2:0]  frm;
+    logic [4:0]  fflags;
 
     // ---------------------------------------------------------------- decode
     wire [6:0] opcode = ir[6:0];
@@ -77,6 +81,19 @@ module wattcore #(
     wire is_sc     = is_amo && f5 == 5'b00011;
     wire amo_legal = (is_lr && rs2 == 0) || is_sc || f5 == 5'b00001 || f5[1:0] == 2'b00;
     wire is_system = opcode == 7'b1110011;
+    wire is_fload  = opcode == 7'b0000111 && f3[2:1] == 2'b01;
+    wire is_fstore = opcode == 7'b0100111 && f3[2:1] == 2'b01;
+    wire is_fpop   = opcode == 7'b1010011 || {opcode[6:4], opcode[1:0]} == 5'b100_11;
+
+    wire        fpu_legal, fpu_to_int, fpu_done;
+    wire [63:0] fpu_result;
+    wire [4:0]  fpu_flags;
+    wire        fpu_start;
+    wattcore_fpu u_fpu (
+        .clk, .rst_n, .start(fpu_start), .ins(ir), .frm,
+        .fa(fregs[rs1]), .fb(fregs[rs2]), .fc(fregs[ir[31:27]]), .ix(a),
+        .legal(fpu_legal), .to_int(fpu_to_int), .done(fpu_done),
+        .result(fpu_result), .flags(fpu_flags));
 
     wire is_reg    = is_op || is_opw;
     wire is_word   = is_opimmw || is_opw;
@@ -172,7 +189,7 @@ module wattcore #(
                        : pc_next;
 
     // ------------------------------------------------------------ load/store
-    wire [63:0] ea = a + (is_amo ? 64'd0 : is_store ? imm_s : imm_i);
+    wire [63:0] ea = a + (is_amo ? 64'd0 : (is_store || is_fstore) ? imm_s : imm_i);
     wire misaligned = (f3[1:0] == 2'b01 && ea[0]) ||
                       (f3[1:0] == 2'b10 && ea[1:0] != 0) ||
                       (f3[1:0] == 2'b11 && ea[2:0] != 0);
@@ -228,7 +245,7 @@ module wattcore #(
     // An instruction that straddles two 8-byte words takes a second fetch.
     wire [63:0] fetch_addr = (acting == FETCH2) ? pc + 64'd2 : pc;
     wire [63:0] va = fetching ? fetch_addr : ea;
-    wire need_write = is_store || is_sc || (is_amo && !is_lr);
+    wire need_write = is_store || is_fstore || is_sc || (is_amo && !is_lr);
     wire [63:0] fault_cause = fetching ? 64'd12 : need_write ? 64'd15 : 64'd13;
 
     wire [1:0] acc_priv  = (!fetching && mprv) ? mpp : priv;
@@ -310,13 +327,13 @@ module wattcore #(
     wire        fetch_ok = state != WALK && fetching && tx_ok && (ic_hit || mem_ready);
 
     wire sc_fail = is_sc && !sc_ok;
-    wire store_now = (state == MEM && (is_store || is_sc)) || state == AMOW;
+    wire store_now = (state == MEM && (is_store || is_fstore || is_sc)) || state == AMOW;
 
     wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
 
     assign mem_valid = state == WALK || (live && tx_ok && !(fetching && ic_hit));
     assign mem_addr  = (state == WALK) ? {8'b0, walk_addr} : pa;
-    assign mem_wdata = (state == AMOW ? amo_new : b) << {ea[2:0], 3'b000};
+    assign mem_wdata = (state == AMOW ? amo_new : is_fstore ? fregs[rs2] : b) << {ea[2:0], 3'b000};
     assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
 
     // ------------------------------------------------------------------ CSRs
@@ -327,11 +344,11 @@ module wattcore #(
 
     wire [63:0] mip = {52'b0, irq_ext, 1'b0, seip | irq_ext_s, 1'b0, irq_timer, 1'b0, stip, 1'b0,
                        irq_soft, 1'b0, ssip, 1'b0};
-    wire [63:0] mstatus = {28'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv, 4'b0, mpp,
-                           2'b0, spp, mpie_bit, 1'b0, spie_bit, 1'b0, mie_bit, 1'b0,
+    wire [63:0] mstatus = {fs == 2'b11, 27'b0, 4'b1010, 9'b0, tsr, tw, tvm, mxr, sum, mprv,
+                           2'b0, fs, mpp, 2'b0, spp, mpie_bit, 1'b0, spie_bit, 1'b0, mie_bit, 1'b0,
                            sie_bit, 1'b0};
-    // The supervisor's view: SIE, SPIE, SPP, SUM, MXR and UXL.
-    wire [63:0] sstatus = mstatus & 64'h0000_0003_000C_0122;
+    // The supervisor's view: SIE, SPIE, SPP, FS, SUM, MXR, UXL and SD.
+    wire [63:0] sstatus = mstatus & 64'h8000_0003_000C_6122;
 
     wire [11:0] csr = ir[31:20];
     logic [63:0] csr_rd;
@@ -339,6 +356,9 @@ module wattcore #(
     always_comb begin
         csr_exists = 1'b1;
         case (csr)
+            12'h001: begin csr_rd = {59'b0, fflags}; csr_exists = fs != 0; end
+            12'h002: begin csr_rd = {61'b0, frm};    csr_exists = fs != 0; end
+            12'h003: begin csr_rd = {56'b0, frm, fflags}; csr_exists = fs != 0; end
             12'h100: csr_rd = sstatus;
             12'h104: csr_rd = mie & mideleg;
             12'h105: csr_rd = stvec;
@@ -350,7 +370,7 @@ module wattcore #(
             12'h144: csr_rd = mip & mideleg;
             12'h180: csr_rd = satp;
             12'h300: csr_rd = mstatus;
-            12'h301: csr_rd = 64'h8000_0000_0014_1105;          // RV64IMACSU
+            12'h301: csr_rd = 64'h8000_0000_0014_112D;          // RV64IMAFDCSU
             12'h302: csr_rd = medeleg;
             12'h303: csr_rd = mideleg;
             12'h304: csr_rd = mie;
@@ -425,13 +445,14 @@ module wattcore #(
                 trap = 1'b1; cause = 64'd8 + {62'b0, priv}; tval = 0;
             end else if (is_ebreak) begin
                 trap = 1'b1; cause = 64'd3; tval = pc;
-            end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal))
-                         && misaligned) begin
-                trap = 1'b1; cause = (is_load || is_lr) ? 64'd4 : 64'd6; tval = ea;
+            end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal) ||
+                          ((is_fload || is_fstore) && fs != 0)) && misaligned) begin
+                trap = 1'b1; cause = (is_load || is_fload || is_lr) ? 64'd4 : 64'd6; tval = ea;
             end else if (!(is_lui || is_auipc || is_jal || is_jalr || is_fence ||
                            (is_branch && branch_legal) ||
                            ((is_load || is_store) && mem_legal) ||
                            (is_amo && amo_legal) ||
+                           ((is_fload || is_fstore || (is_fpop && fpu_legal)) && fs != 0) ||
                            (is_alu && alu_legal) || is_mul || is_divrem ||
                            (is_csr && csr_legal) || is_mret || is_sret || is_wfi || is_sfence)) begin
                 trap = 1'b1;
@@ -452,7 +473,8 @@ module wattcore #(
                 done = 1'b1;
                 wen  = 1'b1;
                 wval = 64'd1;
-            end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem) begin
+            end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem &&
+                         !is_fload && !is_fstore && !is_fpop) begin
                 done = 1'b1;
                 wen  = !(is_branch || is_fence || is_mret || is_sret || is_wfi || is_sfence);
                 wval = is_lui ? imm_u
@@ -461,6 +483,11 @@ module wattcore #(
                      : is_mul ? mul_res
                      : is_csr ? csr_rd
                      : alu;
+            end
+            FPU: if (fpu_done) begin
+                done = 1'b1;
+                wen  = fpu_to_int;
+                wval = fpu_result;
             end
             MEM: if (mem_valid && mem_ready && (!is_amo || is_lr || is_sc)) begin
                 done = 1'b1;
@@ -485,6 +512,14 @@ module wattcore #(
         if (wen && rd != 0) regs[rd] <= wval;
     end
 
+    wire fload_done = state == MEM && is_fload && mem_valid && mem_ready;
+    wire fpu_to_f   = state == FPU && fpu_done && !fpu_to_int;
+    assign fpu_start = state == EXEC && !trap && is_fpop;
+    always_ff @(posedge clk) begin
+        if (fload_done) fregs[rd] <= f3[0] ? shifted : {32'hFFFF_FFFF, shifted[31:0]};
+        else if (fpu_to_f) fregs[rd] <= fpu_result;
+    end
+
     // Where a trap goes, and the handler address (vectored mode is for interrupts).
     wire        deleg = priv != 2'd3 &&
                         (cause[63] ? mideleg[cause[5:0]] : medeleg[cause[5:0]]);
@@ -505,6 +540,7 @@ module wattcore #(
             {mtvec, mscratch, mepc, mcause, mtval, mie, mcycle, minstret} <= '0;
             {stvec, sscratch, sepc, scause, stval, medeleg, mideleg, satp} <= '0;
             {mcounteren, scounteren} <= '0;
+            {fs, frm, fflags} <= '0;
             res_valid <= 1'b0;
             ic_valid  <= '0;
             tlb_valid <= '0;
@@ -536,7 +572,9 @@ module wattcore #(
                 EXEC: if (!trap) begin
                     if (is_fence && f3[0]) ic_valid <= '0;
                     if (is_sfence) tlb_valid <= '0;
-                    if (is_load || is_store || (is_amo && !sc_fail)) state <= MEM;
+                    if (is_load || is_store || is_fload || is_fstore ||
+                        (is_amo && !sc_fail)) state <= MEM;
+                    else if (is_fpop) state <= FPU;
                     else if (is_divrem) begin
                         state   <= DIV;
                         d_count <= 7'd64;
@@ -578,6 +616,12 @@ module wattcore #(
                 default: ;
             endcase
 
+            if (fload_done || fpu_to_f) fs <= 2'b11;
+            if (state == FPU && fpu_done && fpu_flags != 0) begin
+                fflags <= fflags | fpu_flags;
+                fs     <= 2'b11;
+            end
+
             if (need_walk) begin
                 state      <= WALK;
                 ret        <= state;
@@ -606,7 +650,11 @@ module wattcore #(
                 end
                 if (state == EXEC && is_csr && csr_write) begin
                     case (csr)
+                        12'h001: begin fflags <= csr_wd[4:0]; fs <= 2'b11; end
+                        12'h002: begin frm <= csr_wd[2:0]; fs <= 2'b11; end
+                        12'h003: begin {frm, fflags} <= csr_wd[7:0]; fs <= 2'b11; end
                         12'h100: begin
+                            fs         <= csr_wd[14:13];
                             {mxr, sum} <= csr_wd[19:18];
                             spp        <= csr_wd[8];
                             spie_bit   <= csr_wd[5];
@@ -627,6 +675,7 @@ module wattcore #(
                         end
                         12'h300: begin
                             {tsr, tw, tvm, mxr, sum, mprv} <= csr_wd[22:17];
+                            fs       <= csr_wd[14:13];
                             mpp      <= csr_wd[12:11] == 2'b10 ? 2'd0 : csr_wd[12:11];
                             spp      <= csr_wd[8];
                             mpie_bit <= csr_wd[7];

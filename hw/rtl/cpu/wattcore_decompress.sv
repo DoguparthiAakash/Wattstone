@@ -1,14 +1,15 @@
 `timescale 1ns / 1ps
 
 // Expands an RV64C 16-bit instruction into its 32-bit equivalent.
-// Reserved and floating-point encodings give 0, which traps as illegal.
+// Reserved encodings give 0, which traps as illegal.
 module wattcore_decompress (
     input  logic [15:0] c,
     output logic [31:0] out
 );
     localparam [6:0] LOAD = 7'b0000011, STORE = 7'b0100011, OPIMM = 7'b0010011,
                      OPIMMW = 7'b0011011, OP = 7'b0110011, OPW = 7'b0111011,
-                     LUI = 7'b0110111, JALR = 7'b1100111;
+                     LUI = 7'b0110111, JALR = 7'b1100111,
+                     LOADFP = 7'b0000111, STOREFP = 7'b0100111;
 
     function automatic [31:0] itype(input [11:0] imm, input [4:0] rs1,
                                     input [2:0] f3, input [4:0] rd, input [6:0] op);
@@ -43,6 +44,8 @@ module wattcore_decompress (
         case ({c[1:0], c[15:13]})
             // quadrant 0
             5'b00_000: if (spn_imm != 0) out = itype(spn_imm, 5'd2, 3'b000, rdp, OPIMM);
+            5'b00_001: out = itype(ld_off, rs1p, 3'b011, rdp, LOADFP);                // c.fld
+            5'b00_101: out = {ld_off[11:5], rdp, rs1p, 3'b011, ld_off[4:0], STOREFP};  // c.fsd
             5'b00_010: out = itype(lw_off, rs1p, 3'b010, rdp, LOAD);
             5'b00_011: out = itype(ld_off, rs1p, 3'b011, rdp, LOAD);
             5'b00_110: out = stype(lw_off, rdp, rs1p, 3'b010);
@@ -85,6 +88,8 @@ module wattcore_decompress (
             end
             5'b10_110: out = stype(swsp_off, rs2, 5'd2, 3'b010);
             5'b10_111: out = stype(sdsp_off, rs2, 5'd2, 3'b011);
+            5'b10_001: out = itype(ldsp_off, 5'd2, 3'b011, rd, LOADFP);               // c.fldsp
+            5'b10_101: out = {sdsp_off[11:5], rs2, 5'd2, 3'b011, sdsp_off[4:0], STOREFP};
             default: out = 32'b0;
         endcase
     end

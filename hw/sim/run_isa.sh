@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run official riscv-tests on Wattstone.
-#   p tests: bare machine mode (rv64ui um ua uc), plus rv64mi and rv64si
-#   v tests: rv64ui um ua uc again, in user mode under Sv39 virtual memory
+#   p tests: bare machine mode (rv64ui um ua uc uf ud), plus rv64mi and rv64si
+#   v tests: rv64ui um ua uc uf ud again, in user mode under Sv39 virtual memory
 # Usage: run_isa.sh <riscv-tests checkout> <simulator> <tool prefix>
 set -eu
 T=$1 SIM=$2 CROSS=$3
@@ -22,9 +22,7 @@ skip() {
 run() {  # name source environment
     name=$1 src=$2 env=$3
     skip "$name" && return 0
-    arch=rv64imac_zicsr_zifencei
-    # The v environment names an FP instruction (fssr) that it never runs.
-    [ "$env" = v ] && arch=rv64imafdc_zicsr_zifencei
+    arch=rv64imafdc_zicsr_zifencei
     flags="-march=$arch -mabi=lp64 -mcmodel=medany -static -fvisibility=hidden -nostdlib -nostartfiles"
     if [ "$env" = v ]; then
         "${CROSS}gcc" $flags --specs=picolibc.specs -nostdlib -std=gnu99 -O2 -DENTROPY=0x1234567 \
@@ -46,7 +44,7 @@ run() {  # name source environment
     fi
 }
 
-for set in ui um ua uc; do
+for set in ui um ua uc uf ud; do
     for src in "$T"/isa/rv64$set/*.S; do
         base=$(basename "$src" .S)
         run "rv64$set-p-$base" "$src" p
