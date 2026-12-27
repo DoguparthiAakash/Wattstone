@@ -296,7 +296,7 @@ cd ../qemu
 ## 🧪 What runs today
 
 `hw/rtl/soc/wattstone_soc.sv` is a simulated SoC built around **Wattcore**
-(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64IMAC core with supervisor mode, Sv39 virtual memory, an instruction
+(`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64GC core (with a floating-point unit, `wattcore_fpu.sv`) with supervisor mode, Sv39 virtual memory, an instruction
 cache and interrupts.
 It shares memory through the system level cache with tiny-gpu, a small INT8
 matrix NPU and a systolic-array TPU.

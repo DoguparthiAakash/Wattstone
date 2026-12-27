@@ -5,7 +5,7 @@ A JavaScript model of the chip in `hw/rtl`, with a web page to boot software on 
 It follows the RTL's memory map and device registers, but it is an
 instruction-level model: it does not reproduce timing, and passing here is not
 proof that the hardware passes. It adds one thing the chip does not have, a
-read-only virtio disk for ISO images. It also has an FPU, which the chip does not yet have.
+read-only virtio disk for ISO images, which the chip does not have.
 
 ## Run it
 
@@ -25,7 +25,8 @@ read-only virtio disk for ISO images. It also has an FPU, which the chip does no
 Booting a kernel or ISO also gives it a 1024×768 screen (`simple-framebuffer`,
 so Linux needs `CONFIG_DRM_SIMPLEDRM`) and a virtio keyboard and pointer
 (`CONFIG_VIRTIO_INPUT`, `CONFIG_VIRTIO_MMIO`). The model also has F and D
-floating point (`fpu.js`). None of these are in the SystemVerilog yet.
+floating point (`fpu.js`). Floating point is also in the chip (`wattcore_fpu.sv`, checked against
+`fpu.js`). The screen, keyboard and pointer are not in the SystemVerilog yet.
 There is no 3D acceleration, and no writable disk.
 
 ## UEFI firmware

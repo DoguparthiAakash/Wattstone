@@ -1,6 +1,6 @@
 // F and D extensions (IEEE 754) for the JavaScript model. Every result is
 // computed exactly with BigInt and rounded once, so rounding modes and flags
-// are right by construction. The SystemVerilog core has no FPU yet.
+// are right by construction. hw/sim/tb_fpu.sv checks the chip's FPU against this one.
 // Copyright the Wattstone authors. Apache License 2.0.
 (function (root) {
 'use strict';

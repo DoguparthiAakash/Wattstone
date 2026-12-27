@@ -4,9 +4,8 @@
 // CPU (RV64GC, M/S/U, Sv39), CLINT, PLIC, 16550 UART, GPU, NPU and TPU,
 // following the SystemVerilog. It is an instruction-level model, not
 // cycle-accurate: one instruction is one timer tick and accelerator jobs
-// finish at once. It also has things the chip does not have yet: an FPU
-// (fpu.js), a read-only virtio disk for an ISO image, a framebuffer, and a
-// virtio keyboard and pointer.
+// finish at once. It also has things the chip does not have yet: a read-only
+// virtio disk for an ISO image, a framebuffer, and a virtio keyboard and pointer.
 (function (root) {
 'use strict';
 
