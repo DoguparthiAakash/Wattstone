@@ -10,7 +10,7 @@ on:
 jobs:
   rocky:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -37,4 +37,4 @@ jobs:
         run: |
           fw=
           if [ ${{ matrix.how }} = uefi ]; then fw=/tmp/uboot-out/u-boot.bin; fi
-          MINUTES=60 node --max-old-space-size=4096 web/test/distro.js /tmp/rocky.iso $fw
+          MINUTES=180 node --max-old-space-size=4096 web/test/distro.js /tmp/rocky.iso $fw

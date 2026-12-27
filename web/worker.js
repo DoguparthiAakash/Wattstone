@@ -55,6 +55,7 @@ function create(ramMB, disk) {
   machine = new Wattstone.Machine({
     ramSize: ramMB * 1048576,
     disk,
+    pagedTick: 1 / 8,
     output: (c) => out.push(c),
     onExit: (code) => { flush(); postMessage({ type: 'exit', code }); },
     onTestInput: () => machine.input([0x6F, 0x6B, 0x0A]),

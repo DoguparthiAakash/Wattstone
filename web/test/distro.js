@@ -24,6 +24,7 @@ async function main() {
   let text = '';
   const m = new Machine({
     ramSize: ramMB * 1048576,
+    pagedTick: 1 / 8,
     disk: { size, read },
     output: (c) => { text = (text + String.fromCharCode(c)).slice(-4000); process.stdout.write(Buffer.from([c])); },
   });
@@ -54,7 +55,7 @@ async function main() {
     if (uboot && menu === 0 && /GNU GRUB/.test(text)) { menu = Date.now(); }
     // Choose the first menu entry (the default also checks the whole disc).
     if (menu > 0 && Date.now() - menu > 3000) { m.input(Buffer.from('\x1b[A\x1b[A\x1b[A\r')); menu = -1; }
-    const stop = text.match(/Kernel panic|emergency mode|emergency shell|dracut:\/#| login: |Starting installer|anaconda \d/);
+    const stop = text.match(/Kernel panic|emergency mode|emergency shell|dracut:\/#| login: |Starting installer|anaconda [0-9]|Freezing execution|Please make a selection|Text mode/);
     if (stop) { end = `reached "${stop[0]}"`; for (let i = 0; i < 2000; i++) m.run(1e6); break; }
     if (m.halted) { end = 'the machine halted'; break; }
     if (Date.now() - report >= 60000) {

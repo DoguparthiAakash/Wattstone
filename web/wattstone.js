@@ -506,6 +506,12 @@ class Machine {
     this.ram8 = new Uint8Array(buffer);
     this.ram16 = new Uint16Array(buffer);
     this.ram32 = new Int32Array(buffer);
+    // Timer ticks per instruction once paging is on (an operating system is
+    // running). Below 1, the guest sees a faster processor, so the time limits
+    // that distributions put on starting services are not hit just because
+    // this model is slow. Firmware and boot menus keep the ordinary rate.
+    this.pagedTick = options.pagedTick || 1;
+    this.tick = 1;
     this.onExit = options.onExit || (() => {});
     this.onTestInput = options.onTestInput || (() => {});
 
@@ -534,6 +540,7 @@ class Machine {
   }
 
   reset() {
+    this.tick = 1;
     this.x.fill(0); this.f.fill(0n); this.fcsr = 0;
     this.pcLo = RAM_BASE | 0; this.pcHi = 0;
     this.priv = 3;
@@ -791,7 +798,10 @@ class Machine {
       case 0x144: if (this.mideleg & 2) this.mipSoft = (this.mipSoft & ~2) | (lo & 2); break;
       case 0x180: {
         const mode = hi >>> 28;
-        if (mode === 0 || mode === 8) { c.satp = [lo, hi & 0xF0000FFF]; this.flushTlb(); }
+        if (mode === 0 || mode === 8) {
+          c.satp = [lo, hi & 0xF0000FFF]; this.flushTlb();
+          this.tick = mode === 8 ? this.pagedTick : 1;
+        }
         break;
       }
       case 0x300: status(0x007E19AA | fs); break;
@@ -853,7 +863,7 @@ class Machine {
       this.takeInterrupt();
       let n = Math.min(budget, 4096);
       const due = this.timerDue - this.mtime;
-      if (due > 0 && due < n) n = due;
+      if (due > 0 && due < n * this.tick) n = Math.ceil(due / this.tick);
       const done = this.execute(n);
       budget -= done || 1;
       if (this.waiting) {
@@ -1190,12 +1200,12 @@ class Machine {
 
         if (write && rd !== 0) { x[2 * rd] = lo; x[2 * rd + 1] = hi; }
         this.pcLo = nextLo; this.pcHi = nextHi;
-        done++; this.instret++; this.mtime++;
+        done++; this.instret++; this.mtime += this.tick;
         if (this.stop) break;
       }
     } catch (e) {
       if (!(e instanceof Trap)) throw e;
-      this.mtime++; done++;
+      this.mtime += this.tick; done++;
       this.trap(e.cause, false, e.lo, e.hi);
     }
     return done;
