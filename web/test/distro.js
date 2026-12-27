@@ -47,6 +47,20 @@ async function main() {
                          cmdline: `${options} console=ttyS0,115200 earlycon ignore_loglevel inst.text` });
   }
 
+  // A text summary of what is on the screen: a console has a few colours, a
+  // graphical interface many.
+  const screenSummary = () => {
+    const fb = m.framebuffer;
+    const pixels = new Uint32Array(m.ram8.buffer, fb.address - 0x80000000, fb.width * fb.height);
+    const colours = new Set();
+    let lit = 0;
+    for (let i = 0; i < pixels.length; i += 7) {
+      colours.add(pixels[i] & 0xFFFFFF);
+      if (pixels[i] & 0xFFFFFF) lit++;
+    }
+    return `screen ${Math.round(700 * lit / pixels.length)}% lit, ${colours.size} colours`;
+  };
+
   const start = Date.now();
   let report = start, menu = 0, end = 'time limit';
   while (Date.now() - start < minutes * 60000) {
@@ -55,17 +69,18 @@ async function main() {
     if (uboot && menu === 0 && /GNU GRUB/.test(text)) { menu = Date.now(); }
     // Choose the first menu entry (the default also checks the whole disc).
     if (menu > 0 && Date.now() - menu > 3000) { m.input(Buffer.from('\x1b[A\x1b[A\x1b[A\r')); menu = -1; }
-    const stop = text.match(/Kernel panic|emergency mode|emergency shell|dracut:\/#| login: |Starting installer|anaconda [0-9]|Freezing execution|Please make a selection|Text mode/);
+    const stop = text.match(/Kernel panic|emergency mode|emergency shell|dracut:\/#| login: |Freezing execution|Please make a selection|Text mode/);
     if (stop) { end = `reached "${stop[0]}"`; for (let i = 0; i < 2000; i++) m.run(1e6); break; }
     if (m.halted) { end = 'the machine halted'; break; }
     if (Date.now() - report >= 60000) {
       report = Date.now();
       console.error(`[${Math.round((report - start) / 60000)} min] ${(m.instret / 1e9).toFixed(1)} billion instructions, ` +
-        `timer ${(m.mtime / 5e7).toFixed(0)} s, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv}`);
+        `timer ${(m.mtime / 5e7).toFixed(0)} s, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv}, ${screenSummary()}`);
     }
   }
   console.log(`\n[distro] ${end} after ${((Date.now() - start) / 60000).toFixed(1)} minutes, ` +
-    `${(m.instret / 1e9).toFixed(2)} billion instructions, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv}`);
+    `${(m.instret / 1e9).toFixed(2)} billion instructions, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv}, ` +
+    screenSummary());
 }
 
 main().catch((e) => { console.error(e.message); process.exit(1); });

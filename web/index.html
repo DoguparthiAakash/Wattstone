@@ -118,7 +118,7 @@ function connect() {
     if (data.type === 'out') term.write(data.bytes);
     else if (data.type === 'running') { state('Starting'); $('stop').disabled = false; $('displayBox').hidden = !data.screen; }
     else if (data.type === 'frame') display.draw(data.width, data.height, data.pixels);
-    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS`);
+    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${Math.floor(data.seconds / 60)} min · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS`);
     else if (data.type === 'exit') { state(data.code ? `Finished with error code ${data.code}` : 'Finished: all checks passed'); $('stop').disabled = true; }
     else if (data.type === 'stopped') { state('Stopped'); $('stop').disabled = true; }
     else if (data.type === 'error') { report(data.message, true); state('Stopped'); }
@@ -146,7 +146,12 @@ function inspected(result) {
     $('entry').onchange();
     $('entryBox').hidden = false;
     $('options').hidden = false;
-    report(`RISC-V ISO with ${result.files} files. A full distribution can take many minutes to start here.`);
+    // An installer needs far more memory than a small system.
+    const big = $('file').files[0].size > 500e6;
+    if (big) $('ram').value = '1536';
+    report(`RISC-V ISO with ${result.files} files. ${big
+      ? 'Memory is set to 1.5 GB. A full distribution can take an hour or more to reach its installer: keep this tab open.'
+      : 'A full distribution can take an hour or more to start here.'}`);
   } else if (result.kind === 'kernel' && result.arch === 'riscv64' || ['zstd', 'xz'].includes(result.kind)) {
     if (result.kind !== 'kernel') return report(`This file is ${result.kind}-compressed. Unpack it, then choose the plain kernel Image.`, true);
     $('cmdline').value = 'console=ttyS0,115200 earlycon';

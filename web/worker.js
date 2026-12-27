@@ -67,6 +67,7 @@ function start() {
   const mine = ++generation, m = machine;
   frameSum = null;
   let last = performance.now(), report = last, lastCount = 0;
+  const began = last;
   const tick = () => {
     if (mine !== generation || m.halted) return;
     let now = performance.now();
@@ -85,7 +86,7 @@ function start() {
     if (now - frameAt > 100) { frame(m); frameAt = now; }
     if (!m.halted && now - report > 500) {
       postMessage({ type: 'status', instret: m.instret, mips: (m.instret - lastCount) / (now - report) / 1000,
-                    idle: m.waiting });
+                    idle: m.waiting, seconds: (now - began) / 1000 });
       report = now; lastCount = m.instret;
     }
     if (!m.halted) schedule(tick, m.waiting ? 10 : 0);
