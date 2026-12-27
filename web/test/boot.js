@@ -6,19 +6,47 @@
 //   node boot.js desktop <Image>          screen, keyboard and pointer
 //   node boot.js uefi <u-boot.bin> <iso>  the desktop test, started by UEFI
 //   node boot.js setup <u-boot.bin>       the firmware's UEFI setup menu
+//   node boot.js state                    save mid-boot, restore, finish
 // Needs the files from web/build.sh.
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { Machine } = require('../wattstone.js');
+const { Machine, OverlayDisk } = require('../wattstone.js');
 const Boot = require('../boot.js');
 const Iso = require('../iso.js');
+
+const Snapshot = require('../snapshot.js');
+
+// Run the firmware test part of the way, save, and finish in a restored copy
+// with a fresh machine. The output must be the same as an uninterrupted run.
+async function stateTest() {
+  const make = (out, extra = {}) => new Machine({ ramSize: 64 << 20, output: (c) => out.push(c), ...extra });
+  const boot = (m) => Boot.loadSystem(m, { opensbi: dist('opensbi.bin'), kernel: dist('payload.bin') });
+  const finish = (m) => { let code = null; m.onExit = (c) => { code = c; };
+    while (code === null && m.mtime < LIMIT) { m.run(1e5); if (m.waiting) m.sleep(500000); } return code; };
+  const straight = [], first = [], disk = new OverlayDisk(1 << 20);
+  const whole = make(straight); boot(whole); finish(whole);
+  const m = make(first, { hdd: disk }); boot(m); m.run(3.8e6);
+  disk.write(100000, Uint8Array.from([1, 2, 3]));
+  const file = Buffer.concat(Snapshot.save(m).map((p) => Buffer.from(p)));
+  const second = [];
+  const copy = await Snapshot.load(Snapshot.streamReader(new Blob([file]).stream()),
+    (h) => make(second, { ramSize: h.ramSize, hdd: new OverlayDisk(h.hddSize) }));
+  const code = finish(copy);
+  const text = (bytes) => Buffer.from(bytes).toString();
+  const ok = code === 0 && first.length > 0 && second.length > 0 && text(first) + text(second) === text(straight) &&
+    String(copy.hdd.disk.read(100000, 3)) === '1,2,3';
+  console.log(`saved state ${(file.length / 1048576).toFixed(1)} MB after ${first.length} characters, ` +
+    `${second.length} more after restore\n${ok ? 'PASS' : 'FAIL'}`);
+  process.exit(ok ? 0 : 1);
+}
 
 const dist = (name) => fs.readFileSync(path.join(__dirname, '..', 'dist', name));
 const LIMIT = 3e9;                       // timer ticks, traps included
 
 async function main() {
   const [mode, file, extra] = process.argv.slice(2);
+  if (mode === 'state') return stateTest();
   const marker = extra || 'wattstone-init: done';
   const image = mode === 'uefi' ? extra : mode === 'iso' ? file : null;
   let text = '', exit = null;

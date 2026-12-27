@@ -50,7 +50,7 @@ async function unwrapKernel(bytes) {
 }
 
 // ----------------------------------------------------------------- device tree
-function makeDtb({ ramSize, cmdline, initrd, disk, fpu = true, screen = null }) {
+function makeDtb({ ramSize, cmdline, initrd, disk, hdd = false, fpu = true, screen = null, ai = null }) {
   const struct = [], strings = [], names = new Map();
   const be = (v) => struct.push(v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255);
   const text = (s) => { for (const c of s) struct.push(c.charCodeAt(0)); struct.push(0); };
@@ -141,6 +141,16 @@ function makeDtb({ ramSize, cmdline, initrd, disk, fpu = true, screen = null }) 
     str('compatible', 'virtio,mmio'); reg(0x40000000, 0x1000); cells('interrupts', 4);
     end();
   }
+  if (hdd) {
+    begin('virtio_mmio@40003000');
+    str('compatible', 'virtio,mmio'); reg(0x40003000, 0x1000); cells('interrupts', 7);
+    end();
+  }
+  if (ai) {                                // buffers for the NPU and TPU (sw/ai)
+    begin(`ai-memory@${ai[0].toString(16)}`);
+    str('compatible', 'wattstone,ai-memory'); reg(ai[0], ai[1]);
+    end();
+  }
   end(); end(); be(9);
 
   const header = 40, reserve = 16;
@@ -156,16 +166,19 @@ function makeDtb({ ramSize, cmdline, initrd, disk, fpu = true, screen = null }) 
 
 // ---------------------------------------------------------------- loading
 // Linux (or a test payload) under OpenSBI.
-function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', disk = false, screen = null }) {
+function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', disk = false, hdd = false, screen = null }) {
   const ramSize = machine.ram8.length;
   const align = (v) => Math.ceil(v / 0x200000) * 0x200000;
   // A RISC-V Image says how much memory it needs, including its zeroed data.
   const declared = kernel.length > 24 && identify(kernel).arch === 'riscv64'
     ? u32(kernel, 16) + u32(kernel, 20) * 4294967296 : 0;
   const kernelEnd = KERNEL_AT + Math.max(declared, kernel.length);
-  // A screen's framebuffer is the top of RAM, outside what Linux is told about.
-  const memSize = ramSize - (screen ? align(screen.width * screen.height * 4) : 0);
-  machine.framebuffer = screen && { address: RAM_BASE + memSize, width: screen.width, height: screen.height };
+  // The top of RAM is kept from Linux: a screen's framebuffer and, below it,
+  // the buffers that programs hand to the NPU and TPU.
+  const top = ramSize - (screen ? align(screen.width * screen.height * 4) : 0);
+  const aiSize = ramSize >= 192 << 20 ? 16 << 20 : 0;
+  const memSize = top - aiSize;
+  machine.framebuffer = screen && { address: RAM_BASE + top, width: screen.width, height: screen.height };
   if (screen) cmdline = `console=tty0 ${cmdline}`;
   const dtbAt = RAM_BASE + memSize - 0x200000;
   const initrdAt = align(kernelEnd) + 0x400000;
@@ -175,7 +188,8 @@ function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', dis
   machine.load(opensbi, RAM_BASE);
   machine.load(kernel, KERNEL_AT);
   if (initrd) machine.load(initrd, initrdAt);
-  machine.load(makeDtb({ ramSize: memSize, cmdline, disk, fpu: machine.fpu, screen: machine.framebuffer,
+  machine.load(makeDtb({ ramSize: memSize, cmdline, disk, hdd, fpu: machine.fpu, screen: machine.framebuffer,
+                         ai: aiSize ? [RAM_BASE + memSize, aiSize] : null,
                          initrd: initrd && [initrdAt, initrdEnd] }), dtbAt);
   machine.setRegister(10, 0);              // a0: hart ID
   machine.setRegister(11, dtbAt);          // a1: device tree

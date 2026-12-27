@@ -4,8 +4,8 @@
 // CPU (RV64GC, M/S/U, Sv39), CLINT, PLIC, 16550 UART, GPU, NPU and TPU,
 // following the SystemVerilog. It is an instruction-level model, not
 // cycle-accurate: one instruction is one timer tick and accelerator jobs
-// finish at once. It also has things the chip does not have yet: a read-only
-// virtio disk for an ISO image, a framebuffer, and a virtio keyboard and pointer.
+// finish at once. It also has things the chip does not have yet: virtio disks
+// (a CD and a hard disk), a framebuffer, and a virtio keyboard and pointer.
 (function (root) {
 'use strict';
 
@@ -301,12 +301,53 @@ class Matrix {
   }
 }
 
-// Read-only virtio block device (virtio-mmio version 2). Simulator only.
+// A writable disk held in memory: an optional image underneath, which is never
+// changed, and the parts that have been written on top of it.
+const CHUNK = 65536;
+class OverlayDisk {
+  constructor(size, base = null) {
+    this.size = size;
+    this.base = base;                      // {size, read(offset, length)}
+    this.chunks = new Map();               // chunk number -> Uint8Array
+  }
+  // What a chunk holds before anything is written to it.
+  original(n) {
+    const out = new Uint8Array(CHUNK), at = n * CHUNK;
+    if (this.base && at < this.base.size) out.set(this.base.read(at, Math.min(CHUNK, this.base.size - at)));
+    return out;
+  }
+  read(offset, length) {
+    const out = new Uint8Array(length);
+    for (let done = 0; done < length;) {
+      const at = offset + done, n = Math.floor(at / CHUNK), from = at - n * CHUNK;
+      const step = Math.min(CHUNK - from, length - done);
+      let chunk = this.chunks.get(n);
+      if (!chunk && this.base && n * CHUNK < this.base.size) chunk = this.original(n);
+      if (chunk) out.set(chunk.subarray(from, from + step), done);
+      done += step;
+    }
+    return out;
+  }
+  write(offset, bytes) {
+    for (let done = 0; done < bytes.length;) {
+      const at = offset + done, n = Math.floor(at / CHUNK), from = at - n * CHUNK;
+      const step = Math.min(CHUNK - from, bytes.length - done);
+      let chunk = this.chunks.get(n);
+      if (!chunk) this.chunks.set(n, chunk = this.original(n));
+      chunk.set(bytes.subarray(done, done + step), from);
+      done += step;
+    }
+  }
+}
+
+// virtio block device (virtio-mmio version 2), simulator only. The disk is
+// writable if it has a write method, like a hard disk; else read-only, like a CD.
 class VirtioDisk {
   constructor(machine, disk) {
-    this.m = machine; this.disk = disk;    // {size, read(offset, length)}
+    this.m = machine; this.disk = disk;    // {size, read(offset, length), write?}
     this.reset();
   }
+  get writable() { return !!(this.disk && this.disk.write); }
   reset() {
     this.sel = 0; this.status = 0; this.isr = 0; this.num = 0; this.ready = 0;
     this.desc = 0; this.avail = 0; this.used = 0; this.last = 0;
@@ -317,7 +358,8 @@ class VirtioDisk {
       case 0x004: return 2;
       case 0x008: return this.disk ? 2 : 0;
       case 0x00C: return 0x554D4551;
-      case 0x010: return this.sel === 0 ? 1 << 5 /* read-only */ : this.sel === 1 ? 1 /* v1 */ : 0;
+      case 0x010: return this.sel === 0 ? 1 << (this.writable ? 9 /* flush */ : 5 /* read-only */)
+        : this.sel === 1 ? 1 /* v1 */ : 0;
       case 0x034: return 128;
       case 0x044: return this.ready;
       case 0x060: return this.isr;
@@ -368,8 +410,15 @@ class VirtioDisk {
         this.isr |= 1;
         m.updateLines();
       };
-      if (type !== 0) { finish(type === 8 ? 2 : 1, 0); continue; }
       const total = data.reduce((s, d) => s + d.len, 0);
+      if (this.writable && type === 4) { finish(0, 0); continue; }          // flush
+      if (this.writable && type === 1) {                                    // write
+        if (pos + total > this.disk.size) { finish(1, 0); continue; }
+        for (const d of data) { this.disk.write(pos, m.ram8.subarray(d.addr, d.addr + d.len)); pos += d.len; }
+        finish(0, 0);
+        continue;
+      }
+      if (type !== 0) { finish(type === 8 ? 2 : 1, 0); continue; }
       const copy = (bytes) => {
         let p = 0;
         for (const d of data) {
@@ -519,7 +568,8 @@ class Machine {
     this.gpu = new Gpu(this);
     this.npu = new Matrix(this, false);
     this.tpu = new Matrix(this, true);
-    this.disk = new VirtioDisk(this, options.disk || null);
+    this.disk = new VirtioDisk(this, options.disk || null);     // the CD
+    this.hdd = new VirtioDisk(this, options.hdd || null);
     this.keyboard = new VirtioInput(this, false);
     this.pointer = new VirtioInput(this, true);
     this.framebuffer = null;               // {address, width, height}, XRGB8888
@@ -666,6 +716,9 @@ class Machine {
     else if (pa >= 0x40000000 && pa < 0x40001000) {
       const a = pa & 0xFFF;
       v = a >= 0x100 ? this.disk.read(a & ~3) >> (8 * (a & 3)) : this.disk.read(a);
+    } else if (pa >= 0x40003000 && pa < 0x40004000) {
+      const a = pa & 0xFFF;
+      v = a >= 0x100 ? this.hdd.read(a & ~3) >> (8 * (a & 3)) : this.hdd.read(a);
     }
     this.updateLines();
     return size === 1 ? v & 0xFF : size === 2 ? v & 0xFFFF : v | 0;
@@ -688,6 +741,7 @@ class Machine {
     else if (pa >= 0x40000000 && pa < 0x40001000) this.disk.write(pa & 0xFFF, v >>> 0);
     else if (pa >= 0x40001000 && pa < 0x40003000)
       (pa < 0x40002000 ? this.keyboard : this.pointer).write(pa & 0xFFF, v >>> 0);
+    else if (pa >= 0x40003000 && pa < 0x40004000) this.hdd.write(pa & 0xFFF, v >>> 0);
     else if (pa === 0x00100004) { this.halted = true; this.onExit(v | 0); }
     else if (pa === 0x00100008) this.onTestInput();
     this.updateLines();
@@ -703,6 +757,7 @@ class Machine {
     p.set(4, this.disk.isr !== 0);
     p.set(5, this.keyboard.isr !== 0);
     p.set(6, this.pointer.isr !== 0);
+    p.set(7, this.hdd.isr !== 0);
     p.set(10, this.uart.irq());
     this.stop = 1;
   }
@@ -1272,7 +1327,7 @@ function wide(f3, aLo, aHi, bLo, bHi) {
   return [Number(r & 0xFFFFFFFFn) | 0, Number(r >> 32n) | 0];
 }
 
-const api = { Machine, expand, RAM_BASE };
+const api = { Machine, expand, RAM_BASE, OverlayDisk, CHUNK };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Wattstone = api;
 })(typeof self !== 'undefined' ? self : this);
