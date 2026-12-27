@@ -1,11 +1,10 @@
 /*
  * /init for the graphical test in the JavaScript model: uses the FPU, draws
- * on the framebuffer and reports keyboard and pointer events on the serial
+ * on the screen and reports keyboard and pointer events on the serial
  * console. Raw system calls, no C library.
  */
 #define SYS_mount      40
 #define SYS_openat     56
-#define SYS_lseek      62
 #define SYS_read       63
 #define SYS_write      64
 #define SYS_exit       93
@@ -90,20 +89,15 @@ void _start(void)
     /* Let the drivers' own device nodes appear in /dev. */
     syscall(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0);
 
-    /* A red, green and blue bar near the bottom of the screen. */
-    long fb = syscall(SYS_openat, -100, "/dev/fb0", O_RDWR, 0);
-    if (fb < 0) {
-        print("wattstone-desktop: error");
-        number(fb);
-        print("\n");
-    }
-    check(fb >= 0, "no /dev/fb0\n");
-    static unsigned int line[1024];
-    for (int i = 0; i < 1024; i++)
-        line[i] = i < 341 ? 0xFF0000 : i < 682 ? 0x00FF00 : 0x0000FF;
-    check(syscall(SYS_lseek, fb, 700 * sizeof line, 0, 0) == 700 * sizeof line, "seek\n");
-    for (int i = 0; i < 16; i++)
-        check(syscall(SYS_write, fb, line, sizeof line, 0) == sizeof line, "draw\n");
+    /* Text and a red, green and blue bar on the screen (the first console). */
+    long tty = syscall(SYS_openat, -100, "/dev/tty1", O_RDWR, 0);
+    check(tty >= 0, "no /dev/tty1\n");
+    static const char picture[] =
+        "\033[2J\033[HWattstone screen test: the quick brown fox jumps over the lazy dog.\r\n"
+        "\033[45;1H\033[41m                                        "
+        "\033[42m                                        "
+        "\033[44m                                        \033[0m\033[3;1H";
+    check(syscall(SYS_write, tty, picture, sizeof picture - 1, 0) == sizeof picture - 1, "draw\n");
 
     long input[2];
     input[0] = syscall(SYS_openat, -100, "/dev/input/event0", O_NONBLOCK, 0);

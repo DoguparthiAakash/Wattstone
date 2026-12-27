@@ -25,7 +25,6 @@ cat > "$OUT/initramfs.list" <<LIST
 dir /dev 755 0 0
 nod /dev/console 600 0 0 c 5 1
 nod /dev/vda 600 0 0 b 254 0
-nod /dev/fb0 600 0 0 c 29 0
 dir /dev/input 755 0 0
 nod /dev/input/event0 600 0 0 c 13 64
 nod /dev/input/event1 600 0 0 c 13 65

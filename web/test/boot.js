@@ -82,12 +82,12 @@ async function main() {
       if (!text.includes(`wattstone-input: ${event}`)) { ok = false; console.log(`missing input event ${event}`); }
     const fb = m.framebuffer;
     const pixel = (x, y) => m.ram32[(fb.address - 0x80000000 + 4 * (y * fb.width + x)) >> 2] & 0xFFFFFF;
-    const bars = [pixel(10, 705), pixel(500, 705), pixel(1000, 705)];
-    if (String(bars) !== String([0xFF0000, 0x00FF00, 0x0000FF])) { ok = false; console.log(`wrong pixels ${bars}`); }
+    const bars = [pixel(10, 710), pixel(500, 710), pixel(800, 710)];
+    if (String(bars) !== String([0xAA0000, 0x00AA00, 0x0000AA])) { ok = false; console.log(`wrong pixels ${bars}`); }
     let lit = 0;                          // console text above the bars
     for (let y = 0; y < 600; y++) for (let x = 0; x < 640; x++) if (pixel(x, y)) lit++;
     console.log(`console pixels lit: ${lit}`);
-    if (lit < 1000) ok = false;
+    if (lit < 500) ok = false;
   }
   console.log(ok ? 'PASS' : `FAIL (exit ${exit}, pc ${(m.pcHi >>> 0).toString(16)}:${(m.pcLo >>> 0).toString(16)}, priv ${m.priv})`);
   process.exit(ok ? 0 : 1);
