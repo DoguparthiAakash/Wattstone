@@ -23,8 +23,11 @@ jobs:
           git -C /tmp/riscv-tests checkout -q d11abcf43810c3f3abcb3e033d4b7de165cd07e7
           git -C /tmp/riscv-tests submodule update --init env
       - run: make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
-      - name: Official tests on the JavaScript model
-        run: node web/test/isa.js hw/sim/isa/*.elf
+      - name: Official tests on the JavaScript model (also F and D, which only it has)
+        run: |
+          # The CSR tests must be built knowing about the FPU that the model has.
+          web/test/build_fp.sh /tmp/riscv-tests /tmp/fp-tests
+          node web/test/isa.js $(ls hw/sim/isa/*.elf | grep -v -- '-p-csr') /tmp/fp-tests/*.elf
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
@@ -59,6 +62,8 @@ jobs:
           genisoimage -quiet -R -J -o /tmp/test.iso /tmp/cd
           node web/test/boot.js iso /tmp/test.iso | tee /tmp/iso.log
           grep -q 'wattstone-init: disk read ok' /tmp/iso.log
+          sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
+          node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image
       - name: Kernel and ISO to try in the web page
         uses: actions/upload-artifact@v4
         with:
@@ -66,6 +71,7 @@ jobs:
           path: |
             hw/sim/linux/Image
             /tmp/test.iso
+            /tmp/desktop/arch/riscv/boot/Image
       - if: always()
         uses: actions/upload-artifact@v4
         with:

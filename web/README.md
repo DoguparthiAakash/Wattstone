@@ -19,3 +19,11 @@ read-only virtio disk for ISO images. There is no floating-point unit.
     node web/test/boot.js linux <Image>
     node web/test/boot.js iso <file.iso>
     node web/test/isa.js <riscv-tests ELF files>
+
+## Screen, keyboard and mouse
+
+Booting a kernel or ISO also gives it a 1024×768 screen (`simple-framebuffer`,
+so Linux needs `CONFIG_DRM_SIMPLEDRM`) and a virtio keyboard and pointer
+(`CONFIG_VIRTIO_INPUT`, `CONFIG_VIRTIO_MMIO`). The model also has F and D
+floating point (`fpu.js`). None of these are in the SystemVerilog yet.
+There is no 3D acceleration, and no writable disk.

@@ -1,14 +1,16 @@
 // Wattstone in JavaScript: a software model of the chip in hw/rtl.
 // Copyright the Wattstone authors. Apache License 2.0.
 //
-// CPU (RV64IMAC, M/S/U, Sv39), CLINT, PLIC, 16550 UART, GPU, NPU and TPU,
+// CPU (RV64GC, M/S/U, Sv39), CLINT, PLIC, 16550 UART, GPU, NPU and TPU,
 // following the SystemVerilog. It is an instruction-level model, not
 // cycle-accurate: one instruction is one timer tick and accelerator jobs
-// finish at once. It adds one device the chip does not have, a read-only
-// virtio disk at 0x40000000, so that an ISO image can be attached.
+// finish at once. It also has things the chip does not have yet: an FPU
+// (fpu.js), a read-only virtio disk for an ISO image, a framebuffer, and a
+// virtio keyboard and pointer.
 (function (root) {
 'use strict';
 
+const Fpu = typeof module !== 'undefined' && module.exports ? require('./fpu.js') : root.WattstoneFpu;
 const RAM_BASE = 0x80000000;
 const TWO32 = 4294967296;
 const TLB_SIZE = 1024, TLB_MASK = TLB_SIZE - 1;
@@ -36,6 +38,10 @@ function expand(c) {
   const lwOff = bit(5) << 6 | bits(12, 10) << 3 | bit(6) << 2;
   const ldOff = bits(6, 5) << 6 | bits(12, 10) << 3;
   switch ((c & 3) << 3 | bits(15, 13)) {
+    case 0b00001: return itype(ldOff, rs1p, 3, rdp, 0x07);                      // c.fld
+    case 0b00101: return stype(ldOff, rdp, rs1p, 3) & ~0x7F | 0x27;             // c.fsd
+    case 0b10001: return itype(bits(4, 2) << 6 | bit(12) << 5 | bits(6, 5) << 3, 2, 3, rd, 0x07);
+    case 0b10101: return stype(bits(9, 7) << 6 | bits(12, 10) << 3, rs2, 2, 3) & ~0x7F | 0x27;
     case 0b00000: {
       const imm = bits(10, 7) << 6 | bits(12, 11) << 4 | bit(5) << 3 | bit(6) << 2;
       return imm ? itype(imm, 2, 0, rdp, OPIMM) : 0;
@@ -380,6 +386,118 @@ class VirtioDisk {
   }
 }
 
+// virtio input device (keyboard or absolute pointer), simulator only.
+const EV_SYN = 0, EV_KEY = 1, EV_REL = 2, EV_ABS = 3, ABS_MAX = 32767;
+class VirtioInput {
+  constructor(machine, pointer) {
+    this.m = machine; this.pointer = pointer;
+    this.select = 0; this.subsel = 0;
+    this.reset();
+  }
+  reset() {
+    this.sel = 0; this.status = 0; this.isr = 0; this.qsel = 0;
+    this.queues = [0, 1].map(() => ({ num: 0, ready: 0, desc: 0, avail: 0, used: 0, last: 0 }));
+    this.backlog = [];
+  }
+  config() {                               // bytes of the selected item
+    const bitmap = (codes) => {
+      const b = new Uint8Array(codes.length ? (Math.max(...codes) >> 3) + 1 : 0);
+      for (const c of codes) b[c >> 3] |= 1 << (c & 7);
+      return b;
+    };
+    if (this.select === 1)                 // name
+      return Uint8Array.from(`Wattstone ${this.pointer ? 'pointer' : 'keyboard'}`, (c) => c.charCodeAt(0));
+    if (this.select === 3)                 // bus, vendor, product, version
+      return Uint8Array.from([6, 0, 0xF4, 0x1A, this.pointer ? 2 : 1, 0, 1, 0]);
+    if (this.select === 0x11) {            // which events
+      if (this.subsel === EV_KEY)
+        return bitmap(this.pointer ? [0x110, 0x111, 0x112] : Array.from({ length: 127 }, (_, i) => i + 1));
+      if (this.subsel === EV_REL && this.pointer) return bitmap([8]);        // wheel
+      if (this.subsel === EV_ABS && this.pointer) return bitmap([0, 1]);     // x, y
+    }
+    if (this.select === 0x12 && this.pointer && this.subsel < 2) {           // axis range
+      const b = new Uint8Array(20);
+      new DataView(b.buffer).setUint32(4, ABS_MAX, true);
+      return b;
+    }
+    return new Uint8Array(0);
+  }
+  read(a, size) {
+    if (a >= 0x100) {
+      const item = this.config();
+      let v = 0;
+      for (let i = 0; i < size; i++) {
+        const at = a - 0x100 + i;
+        const byte = at === 0 ? this.select : at === 1 ? this.subsel : at === 2 ? item.length
+          : at >= 8 ? item[at - 8] || 0 : 0;
+        v |= byte << (8 * i);
+      }
+      return v;
+    }
+    const q = this.queues[this.qsel];
+    switch (a) {
+      case 0x000: return 0x74726976;
+      case 0x004: return 2;
+      case 0x008: return 18;
+      case 0x00C: return 0x554D4551;
+      case 0x010: return this.sel === 1 ? 1 /* version 1 */ : 0;
+      case 0x034: return q ? 64 : 0;
+      case 0x044: return q ? q.ready : 0;
+      case 0x060: return this.isr;
+      case 0x070: return this.status;
+      default: return 0;
+    }
+  }
+  write(a, v) {
+    if (a === 0x100) { this.select = v & 255; return; }
+    if (a === 0x101) { this.subsel = v & 255; return; }
+    const q = this.queues[this.qsel];
+    switch (a) {
+      case 0x014: this.sel = v; break;
+      case 0x030: this.qsel = v; break;
+      case 0x038: if (q) q.num = v; break;
+      case 0x044: if (q) q.ready = v & 1; break;
+      case 0x050: if (v === 1) this.drainStatus(); else this.deliver(); break;
+      case 0x064: this.isr &= ~v; break;
+      case 0x070: if (v === 0) this.reset(); else this.status = v; break;
+      case 0x080: if (q) q.desc = v >>> 0; break;
+      case 0x090: if (q) q.avail = v >>> 0; break;
+      case 0x0A0: if (q) q.used = v >>> 0; break;
+    }
+  }
+  // Hand one available buffer to `fill`; false if the driver has none ready.
+  take(q, fill) {
+    const m = this.m, u16 = m.ram16, u32 = m.ram32;
+    if (!q.ready || !q.num) return false;
+    const avail = (q.avail - RAM_BASE) >> 1;
+    if (q.last === u16[avail + 1]) return false;
+    const head = u16[avail + 2 + (q.last % q.num)];
+    q.last = (q.last + 1) & 0xFFFF;
+    const d = ((q.desc - RAM_BASE) >> 2) + 4 * head;
+    const written = fill((u32[d] >>> 0) - RAM_BASE);
+    const used = q.used - RAM_BASE, at = u16[(used >> 1) + 1];
+    const e = (used >> 2) + 1 + 2 * (at % q.num);
+    u32[e] = head; u32[e + 1] = written;
+    u16[(used >> 1) + 1] = at + 1;
+    this.isr |= 1;
+    return true;
+  }
+  drainStatus() { while (this.take(this.queues[1], () => 0)); }
+  deliver() {
+    while (this.backlog.length && this.take(this.queues[0], (at) => {
+      const [type, code, value] = this.backlog[0];
+      this.m.ram16[at >> 1] = type; this.m.ram16[(at >> 1) + 1] = code; this.m.ram32[(at >> 2) + 1] = value;
+      return 8;
+    })) this.backlog.shift();
+  }
+  // events: [type, code, value] triples, completed with a sync event.
+  send(events) {
+    if (this.backlog.length > 2000) return;
+    this.backlog.push(...events, [EV_SYN, 0, 0]);
+    this.deliver();
+  }
+}
+
 // ------------------------------------------------------------------- machine
 class Machine {
   constructor(options = {}) {
@@ -397,8 +515,14 @@ class Machine {
     this.npu = new Matrix(this, false);
     this.tpu = new Matrix(this, true);
     this.disk = new VirtioDisk(this, options.disk || null);
+    this.keyboard = new VirtioInput(this, false);
+    this.pointer = new VirtioInput(this, true);
+    this.framebuffer = null;               // {address, width, height}, XRGB8888
 
     this.x = new Int32Array(64);           // register i: low word 2i, high 2i+1
+    this.fpu = options.fpu !== false;
+    this.f = new BigUint64Array(32);
+    this.fw = new Int32Array(this.f.buffer);   // the same registers as words
     this.decompressed = new Int32Array(65536);
     this.expanded = new Uint8Array(65536);
 
@@ -410,7 +534,7 @@ class Machine {
   }
 
   reset() {
-    this.x.fill(0);
+    this.x.fill(0); this.f.fill(0n); this.fcsr = 0;
     this.pcLo = RAM_BASE | 0; this.pcHi = 0;
     this.priv = 3;
     this.mstatus = 0;                      // writable bits only
@@ -527,6 +651,9 @@ class Machine {
         : (a & ~7) === 0x4000 ? this.mtimecmp[a >> 2 & 1]
         : (a & ~7) === 0xBFF8 ? (a & 4 ? Math.floor(this.mtime / TWO32) : this.mtime % TWO32) | 0 : 0;
       v = word >> (8 * (a & 3));
+    } else if (pa >= 0x40001000 && pa < 0x40003000) {
+      const dev = pa < 0x40002000 ? this.keyboard : this.pointer;
+      v = dev.read(pa & 0xFFF, size);
     } else if (pa >= 0x30000000 && pa < 0x31000000) v = this.gpu.read(pa & 0xFFFF);
     else if (pa >= 0x50000000 && pa < 0x51000000) v = this.npu.read(pa & 0xFFFF);
     else if (pa >= 0x60000000 && pa < 0x61000000) v = this.tpu.read(pa & 0xFFFF);
@@ -553,6 +680,8 @@ class Machine {
     else if (pa >= 0x50000000 && pa < 0x51000000) this.npu.write(pa & 0xFFFF, v >>> 0);
     else if (pa >= 0x60000000 && pa < 0x61000000) this.tpu.write(pa & 0xFFFF, v >>> 0);
     else if (pa >= 0x40000000 && pa < 0x40001000) this.disk.write(pa & 0xFFF, v >>> 0);
+    else if (pa >= 0x40001000 && pa < 0x40003000)
+      (pa < 0x40002000 ? this.keyboard : this.pointer).write(pa & 0xFFF, v >>> 0);
     else if (pa === 0x00100004) { this.halted = true; this.onExit(v | 0); }
     else if (pa === 0x00100008) this.onTestInput();
     this.updateLines();
@@ -566,11 +695,24 @@ class Machine {
     p.set(2, this.npu.done);
     p.set(3, this.tpu.done);
     p.set(4, this.disk.isr !== 0);
+    p.set(5, this.keyboard.isr !== 0);
+    p.set(6, this.pointer.isr !== 0);
     p.set(10, this.uart.irq());
     this.stop = 1;
   }
 
   input(bytes) { this.uart.push(bytes); this.waiting = false; this.updateLines(); }
+
+  // Keyboard and pointer of the graphical screen. `code` is a Linux key code;
+  // x and y run from 0 to 1 across the screen.
+  key(code, down) { this.keyboard.send([[EV_KEY, code, down ? 1 : 0]]); this.wake(); }
+  pointerMove(x, y) {
+    const axis = (v) => Math.round(Math.min(1, Math.max(0, v)) * ABS_MAX);
+    this.pointer.send([[EV_ABS, 0, axis(x)], [EV_ABS, 1, axis(y)]]); this.wake();
+  }
+  button(n, down) { this.pointer.send([[EV_KEY, 0x110 + n, down ? 1 : 0]]); this.wake(); }
+  wheel(clicks) { this.pointer.send([[EV_REL, 8, clicks]]); this.wake(); }
+  wake() { this.waiting = false; this.updateLines(); }
 
   // -------------------------------------------------------- CSRs
   get timerDue() {
@@ -587,7 +729,10 @@ class Machine {
   readCsr(n) {                             // -> [lo, hi] or null if absent
     const c = this.csr, m = this.mstatus;
     switch (n) {
-      case 0x100: return [m & 0x000C0122, 2];
+      case 0x001: case 0x002: case 0x003:
+        if (!(m & 0x6000)) return null;
+        return [n === 1 ? this.fcsr & 31 : n === 2 ? this.fcsr >> 5 : this.fcsr, 0];
+      case 0x100: return [m & 0x000C6122, 2 | ((m & 0x6000) === 0x6000 ? 0x80000000 : 0)];
       case 0x104: return [this.mie & this.mideleg, 0];
       case 0x105: return c.stvec;
       case 0x106: return [this.scounteren, 0];
@@ -597,8 +742,8 @@ class Machine {
       case 0x143: return c.stval;
       case 0x144: return [this.mip() & this.mideleg, 0];
       case 0x180: return c.satp;
-      case 0x300: return [m, 0xA];
-      case 0x301: return [0x00141105, 0x80000000 | 0];
+      case 0x300: return [m, 0xA | ((m & 0x6000) === 0x6000 ? 0x80000000 : 0)];
+      case 0x301: return [0x00141105 | (this.fpu ? 0x28 : 0), 0x80000000 | 0];
       case 0x302: return [this.medeleg, 0];
       case 0x303: return [this.mideleg, 0];
       case 0x304: return [this.mie, 0];
@@ -630,8 +775,12 @@ class Machine {
       if ((old ^ v) & 0x21800) this.tlbs[2].forEach((t) => t.tag.fill(-1));
       this.updateContext();
     };
+    const fs = this.fpu ? 0x6000 : 0;
     switch (n) {
-      case 0x100: status(0x000C0122); break;
+      case 0x001: this.fcsr = (this.fcsr & ~31) | (lo & 31); this.mstatus |= 0x6000; break;
+      case 0x002: this.fcsr = (this.fcsr & 31) | ((lo & 7) << 5); this.mstatus |= 0x6000; break;
+      case 0x003: this.fcsr = lo & 255; this.mstatus |= 0x6000; break;
+      case 0x100: status(0x000C0122 | fs); break;
       case 0x104: this.mie = (this.mie & ~this.mideleg) | (lo & this.mideleg); break;
       case 0x105: c.stvec = [lo & ~2, hi]; break;
       case 0x106: this.scounteren = lo & 7; break;
@@ -645,7 +794,7 @@ class Machine {
         if (mode === 0 || mode === 8) { c.satp = [lo, hi & 0xF0000FFF]; this.flushTlb(); }
         break;
       }
-      case 0x300: status(0x007E19AA); break;
+      case 0x300: status(0x007E19AA | fs); break;
       case 0x302: this.medeleg = lo & 0xB3FF; break;
       case 0x303: this.mideleg = lo & 0x222; break;
       case 0x304: this.mie = lo & 0xAAA; break;
@@ -818,6 +967,41 @@ class Machine {
               case 5: lo = this.loadValue(va, vh, 2); break;
               case 6: lo = this.loadValue(va, vh, 4); break;
               default: throw this.illegal(ins, size, raw);
+            }
+            break;
+          }
+          case 0x07: case 0x27: {                               // FP load, store
+            if (!(this.mstatus & 0x6000) || (f3 !== 2 && f3 !== 3)) throw this.illegal(ins, size, raw);
+            const store = (ins & 0x7F) === 0x27;
+            const imm = store ? ((ins >> 25) << 5) | rd : ins >> 20;
+            const va = (aLo + imm) | 0;
+            const vh = (aHi + (imm >> 31) + ((va >>> 0) < (aLo >>> 0) ? 1 : 0)) | 0;
+            if (va & (f3 === 3 ? 7 : 3)) throw new Trap(store ? 6 : 4, va, vh);
+            write = false;
+            if (store) {
+              this.storeValue(va, vh, 4, this.fw[2 * rs2]);
+              if (f3 === 3) this.storeValue((va + 4) | 0, vh, 4, this.fw[2 * rs2 + 1]);
+            } else {
+              const low = this.loadValue(va, vh, 4);
+              const high = f3 === 3 ? this.loadValue((va + 4) | 0, vh, 4) : -1;  // NaN box
+              this.fw[2 * rd] = low; this.fw[2 * rd + 1] = high;
+              this.mstatus |= 0x6000;
+            }
+            break;
+          }
+          case 0x43: case 0x47: case 0x4B: case 0x4F: case 0x53: {
+            if (!(this.mstatus & 0x6000)) throw this.illegal(ins, size, raw);
+            const int = (BigInt(aHi >>> 0) << 32n) | BigInt(aLo >>> 0);
+            const r = Fpu.operate(ins, this.f, int, this.fcsr >> 5);
+            if (!r) throw this.illegal(ins, size, raw);
+            this.fcsr |= r.flags;
+            if (r.toInt) {
+              lo = Number(r.value & 0xFFFFFFFFn) | 0; hi = Number(r.value >> 32n) | 0;
+              if (r.flags) this.mstatus |= 0x6000;
+            } else {
+              write = false;
+              this.f[rd] = r.value;
+              this.mstatus |= 0x6000;
             }
             break;
           }

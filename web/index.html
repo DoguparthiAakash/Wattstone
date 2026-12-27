@@ -1,10 +1,10 @@
 <meta charset="utf-8">
 <title>Wattstone simulator</title>
-<meta name="claude:search" content="Browser simulator of the Wattstone RISC-V chip with GPU, NPU and TPU. Load a Linux kernel or ISO image and watch it boot on a serial console. An emulator or virtual machine for testing.">
+<meta name="claude:search" content="Browser simulator of the Wattstone RISC-V chip with GPU, NPU and TPU. Load a Linux kernel or ISO image and use it with a screen, keyboard and mouse, or a serial console. An emulator or virtual machine for testing.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
 <style>
-/* One column: header, controls, then the serial console as the main surface. */
+/* One column: header, controls, the graphical screen, then the serial console. */
 :root {
   --bg: #eef1f0; --panel: #ffffff; --fg: #17201e; --muted: #5a6764; --line: #cbd4d1;
   --accent: #0b6e66; --on-accent: #ffffff; --bad: #a33a1f;
@@ -36,6 +36,11 @@ button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #screen { margin: 0; height: 26rem; overflow: auto; background: var(--screen); color: var(--screen-fg); font: 12.5px/1.45 var(--mono); padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #screen:focus .cursor { background: var(--screen-fg); color: var(--screen); }
+#display { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; cursor: crosshair; touch-action: none; }
+#displayBox { display: flex; flex-direction: column; gap: 6px; }
+#displayBox[hidden] { display: none; }
+#displayBox:fullscreen { justify-content: center; align-items: center; background: #000; padding: 8px; }
+#displayBox:fullscreen #display { width: min(100%, 130vh); }
 .cursor { outline: 1px solid var(--screen-fg); }
 #status { font: 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 #report.bad { color: var(--bad); }
@@ -44,7 +49,7 @@ button:disabled { opacity: .45; cursor: default; }
   <header>
     <h1>Wattstone simulator</h1>
     <p class="muted">A JavaScript model of the Wattstone chip. It runs in your browser, and files you choose stay on your device.</p>
-    <p class="map"><span>RV64IMAC, Sv39</span><span>GPU 0x30000000</span><span>NPU 0x50000000</span><span>TPU 0x60000000</span><span>UART 0x10000000</span><span>DRAM 0x80000000</span></p>
+    <p class="map"><span>RV64GC, Sv39</span><span>GPU 0x30000000</span><span>NPU 0x50000000</span><span>TPU 0x60000000</span><span>UART 0x10000000</span><span>DRAM 0x80000000</span></p>
   </header>
 
   <section aria-label="Your software">
@@ -56,7 +61,7 @@ button:disabled { opacity: .45; cursor: default; }
     <div class="row" id="options" hidden>
       <label id="entryBox" class="grow">Boot entry<select id="entry"></select></label>
       <label class="grow">Kernel command line<input id="cmdline" value="console=ttyS0,115200 earlycon" spellcheck="false"></label>
-      <label>Memory<select id="ram"><option value="128">128 MB</option><option value="256" selected>256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option></select></label>
+      <label>Memory<select id="ram"><option value="128">128 MB</option><option value="256">256 MB</option><option value="512" selected>512 MB</option><option value="1024">1 GB</option><option value="1536">1.5 GB</option></select></label>
       <button class="primary" id="boot">Boot</button>
     </div>
     <div class="row">
@@ -67,15 +72,23 @@ button:disabled { opacity: .45; cursor: default; }
   </section>
 
   <div id="status" role="status">Powered off</div>
+  <div id="displayBox" hidden>
+    <canvas id="display" width="1024" height="768" tabindex="0" aria-label="Screen. Click it to use the keyboard and mouse."></canvas>
+    <div class="row">
+      <span class="muted">Click the screen to type and use the mouse.</span>
+      <button id="full" type="button">Full screen</button>
+    </div>
+  </div>
   <pre id="screen" tabindex="0" aria-label="Serial console. Click and type to send keys."></pre>
   <form class="row" id="send">
     <label class="grow">Send a line to the console<input id="line" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <button>Send</button>
   </form>
 
-  <p class="muted">This is an instruction-level model, not the hardware itself. It has no floating-point unit, because Wattstone has none yet, so ready-made distributions built for RV64GC will stop when their programs start. The ISO appears as a read-only virtio disk, which the real chip does not have. Includes OpenSBI (BSD-2-Clause).</p>
+  <p class="muted">This is an instruction-level model, not the hardware itself. The floating-point unit, screen, keyboard, mouse and read-only disk exist only here, not yet in the chip. It runs a few tens of millions of instructions a second, so a full distribution takes a long time to start and a graphical desktop is very slow. There is no 3D acceleration. Includes OpenSBI (BSD-2-Clause).</p>
 </main>
 <script src="term.js"></script>
+<script src="screen.js"></script>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -83,6 +96,9 @@ let worker = null;
 const encoder = new TextEncoder();
 const send = (text) => worker && worker.postMessage({ type: 'input', bytes: encoder.encode(text) });
 const term = new Terminal($('screen'), send);
+const display = WattstoneScreen.attachScreen($('display'), (message) => worker && worker.postMessage(message));
+$('full').hidden = !document.fullscreenEnabled;
+$('full').onclick = () => $('displayBox').requestFullscreen().then(() => $('display').focus(), () => { $('full').hidden = true; });
 let found = null;
 
 function report(text, bad) { $('report').textContent = text; $('report').className = bad ? 'bad' : 'muted'; }
@@ -93,7 +109,8 @@ function connect() {
   worker.onerror = (e) => { report(`The simulator could not start: ${e.message || 'worker failed'}`, true); state('Stopped'); };
   worker.onmessage = ({ data }) => {
     if (data.type === 'out') term.write(data.bytes);
-    else if (data.type === 'running') { state('Starting'); $('stop').disabled = false; }
+    else if (data.type === 'running') { state('Starting'); $('stop').disabled = false; $('displayBox').hidden = !data.screen; }
+    else if (data.type === 'frame') display.draw(data.width, data.height, data.pixels);
     else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS`);
     else if (data.type === 'exit') { state(data.code ? `Finished with error code ${data.code}` : 'Finished: all checks passed'); $('stop').disabled = true; }
     else if (data.type === 'stopped') { state('Stopped'); $('stop').disabled = true; }
@@ -122,7 +139,7 @@ function inspected(result) {
     $('entry').onchange();
     $('entryBox').hidden = false;
     $('options').hidden = false;
-    report(`RISC-V ISO with ${result.files} files. Note that Wattstone has no floating-point unit, so most distributions will boot the kernel and then stop at their first program.`);
+    report(`RISC-V ISO with ${result.files} files. A full distribution can take many minutes to start here.`);
   } else if (result.kind === 'kernel' && result.arch === 'riscv64' || ['zstd', 'xz'].includes(result.kind)) {
     if (result.kind !== 'kernel') return report(`This file is ${result.kind}-compressed. Unpack it, then choose the plain kernel Image.`, true);
     $('cmdline').value = 'console=ttyS0,115200 earlycon';
@@ -139,6 +156,7 @@ function boot(message) {
   if (worker) worker.terminate();
   connect();
   term.clear();
+  $('displayBox').hidden = true;
   state('Loading');
   worker.postMessage(message);
   $('screen').focus({ preventScroll: true });
@@ -149,6 +167,7 @@ $('file').onchange = () => {
   if (!file) return;
   if (worker) worker.terminate();
   connect();
+  $('displayBox').hidden = true;
   state('Powered off');
   $('stop').disabled = true;
   report('Reading the file…');

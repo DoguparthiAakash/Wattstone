@@ -1,7 +1,7 @@
 // Runs the chip off the page's main thread.
 // Copyright the Wattstone authors. Apache License 2.0.
 'use strict';
-importScripts('wattstone.js', 'boot.js', 'iso.js', 'dist/blobs.js');
+importScripts('fpu.js', 'wattstone.js', 'boot.js', 'iso.js', 'dist/blobs.js');
 
 let machine = null, iso = null, generation = 0, out = [];
 let schedule;
@@ -21,6 +21,25 @@ function flush() {
   out = [];
 }
 
+const SCREEN = { width: 1024, height: 768 };
+let frameSum = null, frameAt = 0;
+// Send the screen to the page when it has changed (XRGB8888 to RGBA).
+function frame(m) {
+  const fb = m.framebuffer;
+  if (!fb) return;
+  const src = new Uint32Array(m.ram8.buffer, fb.address - Wattstone.RAM_BASE, fb.width * fb.height);
+  let sum = 0;
+  for (let i = 0; i < src.length; i++) sum = (Math.imul(sum, 31) + src[i]) | 0;
+  if (sum === frameSum) return;
+  frameSum = sum;
+  const out = new Uint32Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    out[i] = 0xFF000000 | (v & 0xFF) << 16 | v & 0xFF00 | v >>> 16 & 0xFF;
+  }
+  postMessage({ type: 'frame', width: fb.width, height: fb.height, pixels: out.buffer }, [out.buffer]);
+}
+
 function create(ramMB, disk) {
   machine = null;                          // let the old memory be freed
   machine = new Wattstone.Machine({
@@ -35,6 +54,7 @@ function create(ramMB, disk) {
 
 function start() {
   const mine = ++generation, m = machine;
+  frameSum = null;
   let last = performance.now(), report = last, lastCount = 0;
   const tick = () => {
     if (mine !== generation || m.halted) return;
@@ -51,6 +71,7 @@ function start() {
     }
     flush();
     now = performance.now();
+    if (now - frameAt > 100) { frame(m); frameAt = now; }
     if (!m.halted && now - report > 500) {
       postMessage({ type: 'status', instret: m.instret, mips: (m.instret - lastCount) / (now - report) / 1000,
                     idle: m.waiting });
@@ -104,9 +125,9 @@ async function boot(request) {
     if (id.arch !== 'riscv64')
       throw new Error(`That is not a 64-bit RISC-V kernel${id.arch ? ` (it is for ${id.arch})` : ''}.`);
     WattstoneBoot.loadSystem(create(request.ram, disk),
-      { opensbi: blob('opensbi'), kernel, initrd, cmdline: request.cmdline, disk: !!disk });
+      { opensbi: blob('opensbi'), kernel, initrd, cmdline: request.cmdline, disk: !!disk, screen: SCREEN });
   }
-  postMessage({ type: 'running' });
+  postMessage({ type: 'running', screen: !!machine.framebuffer });
   start();
 }
 
@@ -115,6 +136,10 @@ onmessage = async ({ data }) => {
     if (data.type === 'inspect') postMessage({ type: 'inspected', result: await inspect(data.file) });
     else if (data.type === 'boot') await boot(data);
     else if (data.type === 'input' && machine) machine.input(data.bytes);
+    else if (data.type === 'key' && machine) machine.key(data.code, data.down);
+    else if (data.type === 'pointer' && machine) machine.pointerMove(data.x, data.y);
+    else if (data.type === 'button' && machine) machine.button(data.n, data.down);
+    else if (data.type === 'wheel' && machine) machine.wheel(data.clicks);
     else if (data.type === 'stop') { generation++; flush(); postMessage({ type: 'stopped' }); }
   } catch (e) {
     postMessage({ type: 'error', message: e.message });

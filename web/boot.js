@@ -50,7 +50,7 @@ async function unwrapKernel(bytes) {
 }
 
 // ----------------------------------------------------------------- device tree
-function makeDtb({ ramSize, cmdline, initrd, disk }) {
+function makeDtb({ ramSize, cmdline, initrd, disk, fpu = true, screen = null }) {
   const struct = [], strings = [], names = new Map();
   const be = (v) => struct.push(v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255);
   const text = (s) => { for (const c of s) struct.push(c.charCodeAt(0)); struct.push(0); };
@@ -77,18 +77,28 @@ function makeDtb({ ramSize, cmdline, initrd, disk }) {
   begin('chosen');
   str('bootargs', cmdline);
   str('stdout-path', '/soc/serial@10000000');
+  if (screen) {
+    cells('#address-cells', 2); cells('#size-cells', 2); flag('ranges');
+  }
   if (initrd) {
     cells('linux,initrd-start', 0, initrd[0]);
     cells('linux,initrd-end', 0, initrd[1]);
+  }
+  if (screen) {
+    begin(`framebuffer@${screen.address.toString(16)}`);
+    str('compatible', 'simple-framebuffer'); reg(screen.address, screen.width * screen.height * 4);
+    cells('width', screen.width); cells('height', screen.height); cells('stride', screen.width * 4);
+    str('format', 'x8r8g8b8'); str('status', 'okay');
+    end();
   }
   end();
   begin('cpus');
   cells('#address-cells', 1); cells('#size-cells', 0); cells('timebase-frequency', 50000000);
   begin('cpu@0');
   str('device_type', 'cpu'); str('compatible', 'riscv'); cells('reg', 0); str('status', 'okay');
-  str('riscv,isa', 'rv64imac_zicsr_zifencei');
+  str('riscv,isa', fpu ? 'rv64imafdc_zicsr_zifencei' : 'rv64imac_zicsr_zifencei');
   str('riscv,isa-base', 'rv64i');
-  str('riscv,isa-extensions', 'i', 'm', 'a', 'c', 'zicsr', 'zifencei', 'zicntr');
+  str('riscv,isa-extensions', 'i', 'm', 'a', ...(fpu ? ['f', 'd'] : []), 'c', 'zicsr', 'zifencei', 'zicntr');
   str('mmu-type', 'riscv,sv39');
   begin('interrupt-controller');
   cells('#interrupt-cells', 1); str('compatible', 'riscv,cpu-intc');
@@ -119,6 +129,13 @@ function makeDtb({ ramSize, cmdline, initrd, disk }) {
     str('compatible', `wattstone,${name}`); reg(base, size); cells('interrupts', irq);
     end();
   }
+  if (screen) {
+    for (const [base, irq] of [[0x40001000, 5], [0x40002000, 6]]) {
+      begin(`virtio_mmio@${base.toString(16)}`);
+      str('compatible', 'virtio,mmio'); reg(base, 0x1000); cells('interrupts', irq);
+      end();
+    }
+  }
   if (disk) {
     begin('virtio_mmio@40000000');
     str('compatible', 'virtio,mmio'); reg(0x40000000, 0x1000); cells('interrupts', 4);
@@ -139,14 +156,18 @@ function makeDtb({ ramSize, cmdline, initrd, disk }) {
 
 // ---------------------------------------------------------------- loading
 // Linux (or a test payload) under OpenSBI.
-function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', disk = false }) {
+function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', disk = false, screen = null }) {
   const ramSize = machine.ram8.length;
   const align = (v) => Math.ceil(v / 0x200000) * 0x200000;
   // A RISC-V Image says how much memory it needs, including its zeroed data.
   const declared = kernel.length > 24 && identify(kernel).arch === 'riscv64'
     ? u32(kernel, 16) + u32(kernel, 20) * 4294967296 : 0;
   const kernelEnd = KERNEL_AT + Math.max(declared, kernel.length);
-  const dtbAt = RAM_BASE + ramSize - 0x200000;
+  // A screen's framebuffer is the top of RAM, outside what Linux is told about.
+  const memSize = ramSize - (screen ? align(screen.width * screen.height * 4) : 0);
+  machine.framebuffer = screen && { address: RAM_BASE + memSize, width: screen.width, height: screen.height };
+  if (screen) cmdline = `console=tty0 ${cmdline}`;
+  const dtbAt = RAM_BASE + memSize - 0x200000;
   const initrdAt = align(kernelEnd) + 0x400000;
   const initrdEnd = initrd ? initrdAt + initrd.length : kernelEnd;
   if (Math.max(kernelEnd, initrdEnd) > dtbAt)
@@ -154,7 +175,8 @@ function loadSystem(machine, { opensbi, kernel, initrd = null, cmdline = '', dis
   machine.load(opensbi, RAM_BASE);
   machine.load(kernel, KERNEL_AT);
   if (initrd) machine.load(initrd, initrdAt);
-  machine.load(makeDtb({ ramSize, cmdline, disk, initrd: initrd && [initrdAt, initrdEnd] }), dtbAt);
+  machine.load(makeDtb({ ramSize: memSize, cmdline, disk, fpu: machine.fpu, screen: machine.framebuffer,
+                         initrd: initrd && [initrdAt, initrdEnd] }), dtbAt);
   machine.setRegister(10, 0);              // a0: hart ID
   machine.setRegister(11, dtbAt);          // a1: device tree
 }
