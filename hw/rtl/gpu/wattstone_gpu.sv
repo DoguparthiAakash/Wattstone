@@ -56,7 +56,7 @@ module wattstone_gpu (
     typedef enum logic [3:0] {IDLE, BLOCK, FETCH, EXEC, LANE, AR, R, AW, W, B} state_t;
     state_t state;
 
-    logic [7:0] regs [LANES][13];
+    logic [7:0] regs [LANES*16];    // {lane, register}
     logic [7:0] block;
     logic [1:0] lane;
     logic [2:0] nzp;
@@ -93,8 +93,8 @@ module wattstone_gpu (
 
     always_comb begin
         for (int l = 0; l < LANES; l++) begin
-            x[l] = read_reg(rs, 2'(l), rs < 4'd13 ? regs[l][rs] : 8'd0);
-            y[l] = read_reg(rt, 2'(l), rt < 4'd13 ? regs[l][rt] : 8'd0);
+            x[l] = read_reg(rs, 2'(l), regs[{2'(l), rs}]);
+            y[l] = read_reg(rt, 2'(l), regs[{2'(l), rt}]);
             case (op)
                 4'd3:    result[l] = x[l] + y[l];
                 4'd4:    result[l] = x[l] - y[l];
@@ -113,13 +113,12 @@ module wattstone_gpu (
     // Register file. A new block starts from zeroed registers.
     always_ff @(posedge clk) begin
         if (state == BLOCK) begin
-            for (int l = 0; l < LANES; l++)
-                for (int r = 0; r < 13; r++) regs[l][r] <= 8'd0;
+            for (int i = 0; i < LANES*16; i++) regs[i] <= 8'd0;
         end else if (state == EXEC && writes_result && rd < 4'd13) begin
             for (int l = 0; l < LANES; l++)
-                if (active[l]) regs[l][rd] <= result[l];
+                if (active[l]) regs[{2'(l), rd}] <= result[l];
         end else if (loaded && rd < 4'd13) begin
-            regs[lane][rd] <= m_rresp[1] ? 8'd0 : m_rdata[8*address[4:0] +: 8];
+            regs[{lane, rd}] <= m_rresp[1] ? 8'd0 : m_rdata[8*address[4:0] +: 8];
         end
     end
 
