@@ -1,0 +1,44 @@
+# Manufacturing readiness
+
+**This design cannot be sent to a chip factory as it is.** It is RTL
+(SystemVerilog source) that passes simulation. A factory needs a finished
+physical layout (GDSII) for its own process, and there is none.
+
+## What has been checked
+
+- Simulation with Verilator: the official RISC-V tests (236 cases), 400,000
+  floating-point vectors, 300 GPU kernels, firmware using the GPU, NPU and TPU,
+  and an OpenSBI boot. A minimal Linux boots in simulation.
+- Generic synthesis with sv2v and Yosys (`hw/synth/synth.sh`): the design turns
+  into logic with no real latches. With the shared cache cut to 2 sets of 2
+  ways it is about 351,000 generic cells: CPU core 205,000 (including its
+  instruction cache and TLB as flip-flops), FPU 41,000, TPU 56,000, NPU 17,000,
+  GPU 19,000, the rest under 15,000. These are not gates of any real process and
+  say nothing about area, speed or power.
+
+## What is missing before a chip can be made
+
+| Area | Missing |
+|---|---|
+| Memories | The shared cache, instruction cache and program memory are read combinationally. They must be redesigned around the factory's SRAM macros |
+| External memory | No DRAM controller or PHY. The SoC ends at an AXI port |
+| Physical interface | No pads, I/O cells, PLL, clock or reset tree, or power plan |
+| Timing | No constraints and no timing analysis. Long paths, for example in the FPU and the integer and GPU dividers, have not been examined |
+| Test and debug | No scan chains, memory BIST or RISC-V debug module |
+| CPU | No PMP (memory protection) and no misaligned access support |
+| Verification | No FPGA prototype, formal proofs, coverage measurement or gate-level simulation |
+| Layout | No floorplan, place and route, DRC/LVS or GDSII |
+
+## A sensible order
+
+1. Run it on an FPGA with that board's DRAM controller.
+2. Redesign the memories for synchronous SRAM and meet timing on the FPGA.
+3. Pick a process with an open design kit and take it through an open RTL-to-GDS
+   flow, or work with a design house.
+4. Make a small test chip on a shared wafer run before anything larger.
+
+## Licence
+
+Everything in this archive is Wattstone's own work under Apache 2.0 (see
+`LICENSE` and `NOTICE`). That licence covers the source; it is not a statement
+about patents held by others, and RISC-V's name and logo have their own terms.
