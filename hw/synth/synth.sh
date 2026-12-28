@@ -26,7 +26,7 @@ yosys -q -l "$out/synth.log" -p "
 "
 # A latch means some signal was left unassigned on a path. Loop counters inside
 # functions are reported too; they are not hardware.
-if grep 'Latch inferred' "$out/synth.log" | grep -v 'sv2v_autoblock_[0-9]*\.i\x27'; then
+if grep 'Latch inferred' "$out/synth.log" | grep -v "sv2v_autoblock_[0-9]*[.]i'"; then
     exit 1
 fi
 cat "$out/stat.txt"
