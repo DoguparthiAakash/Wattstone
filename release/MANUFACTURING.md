@@ -11,23 +11,26 @@ physical layout (GDSII) for its own process, and there is none.
   and an OpenSBI boot. A minimal Linux boots in simulation.
 - Generic synthesis with sv2v and Yosys (`hw/synth/synth.sh`): the design turns
   into logic with no real latches. With the shared cache cut to 2 sets of 2
-  ways it is about 351,000 generic cells: CPU core 205,000 (including its
-  instruction cache and TLB as flip-flops), FPU 41,000, TPU 56,000, NPU 17,000,
-  GPU 19,000, the rest under 15,000. These are not gates of any real process and
-  say nothing about area, speed or power.
+  ways it is about 454,000 generic cells: CPU core 308,000 (including its
+  instruction cache, data cache and TLB as flip-flops), TPU 56,000, FPU 41,000,
+  GPU 19,000, NPU 17,000, the rest under 15,000. These are not gates of any real
+  process and say nothing about area, speed or power.
+- GDSII layouts on SkyWater 130 nm with OpenROAD (`hw/pd/run.sh`). They leave
+  out the CPU caches, have no pads and have not passed design rule or
+  layout-against-schematic checks.
 
 ## What is missing before a chip can be made
 
 | Area | Missing |
 |---|---|
-| Memories | The shared cache, instruction cache and program memory are read combinationally. They must be redesigned around the factory's SRAM macros |
+| Memories | The shared cache, instruction and data caches and GPU program memory are read combinationally. They must be redesigned around the factory's SRAM macros |
 | External memory | No DRAM controller or PHY. The SoC ends at an AXI port |
 | Physical interface | No pads, I/O cells, PLL, clock or reset tree, or power plan |
 | Timing | No constraints and no timing analysis. Long paths, for example in the FPU and the integer and GPU dividers, have not been examined |
 | Test and debug | No scan chains, memory BIST or RISC-V debug module |
 | CPU | No PMP (memory protection) and no misaligned access support |
 | Verification | No FPGA prototype, formal proofs, coverage measurement or gate-level simulation |
-| Layout | No floorplan, place and route, DRC/LVS or GDSII |
+| Layout | No floorplan, final floorplan and pads, antenna fixes, DRC/LVS sign-off |
 
 ## A sensible order
 
