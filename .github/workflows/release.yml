@@ -1,8 +1,8 @@
 name: Release archives
 
 # When a release is published by hand, build the two archives from its tag and
-# attach them to it, with the GDSII layouts if their run has finished. If it
-# had not, use "Re-run all jobs" on this run once it has.
+# attach them to it, with whichever GDSII layouts are ready. Use "Re-run all
+# jobs" on this run to add ones that finish later.
 on:
   release:
     types: [published]
@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
+          fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu zip
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
@@ -37,10 +38,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --workflow gds.yml --commit "$(git rev-parse HEAD)" --status completed \
-                  --limit 1 --json databaseId --jq '.[0].databaseId')
+          # The newest GDSII run made from the same hardware as this tag. A run
+          # still going offers the blocks it has finished.
+          run=
+          for r in $(gh run list --workflow gds.yml --limit 20 --json databaseId,headSha,conclusion \
+                      --jq '.[] | select(.conclusion != "cancelled") | "\(.databaseId):\(.headSha)"'); do
+              if git diff --quiet "${r#*:}" HEAD -- hw/rtl hw/pd; then run=${r%:*}; break; fi
+          done
           if [ -z "$run" ]; then
-              echo "::warning::No finished GDSII run for this commit; run this workflow again when there is one."
+              echo "::warning::No GDSII run for this hardware; re-run these jobs when there is one."
           elif gh run download "$run" --pattern 'gds-*' --dir /tmp/gds; then
               find /tmp/gds -name '*.gds.gz' -exec cp {} /tmp/out/ \;
               find /tmp/gds -name '*.png' -exec cp {} /tmp/out/ \;
