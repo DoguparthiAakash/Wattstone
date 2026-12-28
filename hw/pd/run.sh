@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Places and routes one block, or the whole SoC, on the open SkyWater 130 nm
 # cells and writes its GDSII and a picture of it. Runs inside the

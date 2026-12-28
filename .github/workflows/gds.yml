@@ -28,10 +28,10 @@ jobs:
       - name: Place and route
         timeout-minutes: 340
         run: |
-          docker pull -q openroad/orfs:latest
-          docker image inspect openroad/orfs:latest --format '{{index .RepoDigests 0}}'
+          docker pull -q openroad/orfs@sha256:783348e43c7734ff9791a8c5a9d991f54907c3effc52dd3261bb2df4b7c6fab5
+          # Pinned by digest: the openroad/orfs image of 2026-12-28.
           mkdir -p /tmp/out
-          docker run --rm -v "$PWD:/src:ro" -v /tmp/synth:/synth:ro -v /tmp/out:/out openroad/orfs:latest \
+          docker run --rm -v "$PWD:/src:ro" -v /tmp/synth:/synth:ro -v /tmp/out:/out openroad/orfs@sha256:783348e43c7734ff9791a8c5a9d991f54907c3effc52dd3261bb2df4b7c6fab5 \
               /src/hw/pd/run.sh ${{ matrix.block }} /synth/wattstone_soc.v /out
       - if: always()
         uses: actions/upload-artifact@v4
