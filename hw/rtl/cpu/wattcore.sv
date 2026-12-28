@@ -3,14 +3,19 @@
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
 // RV64IMAFDC (RV64GC), Zicsr, Zifencei; machine, supervisor and user modes; Sv39 virtual
 // memory; traps, delegation and interrupts.
-// Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
-// so it needs no coherence with the accelerators.
+// Multi-cycle. Has small instruction and data caches. The data cache is
+// write-through and is emptied whenever an accelerator writes memory, so software
+// sees their results without flushing anything. With FASTFETCH the next
+// instruction is fetched while a simple one executes.
 // Not implemented: PMP, debug triggers, hardware misaligned access, ASIDs in the
 // TLB, and hardware A/D bit updates (a clear bit page-faults, as Svade allows).
 module wattcore #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter bit ICACHE = 1,        // 4 KB direct-mapped, DRAM only
-    parameter int ICACHE_LINES = 512 // 8-byte lines, power of two
+    parameter int ICACHE_LINES = 512, // 8-byte lines, power of two
+    parameter bit DCACHE = 1,        // 4 KB direct-mapped, DRAM only
+    parameter int DCACHE_LINES = 512, // 8-byte lines, power of two
+    parameter bit FASTFETCH = 1      // one cycle for simple instructions that hit
 )(
     input  logic        clk,
     input  logic        rst_n,
@@ -21,6 +26,7 @@ module wattcore #(
     input  logic        irq_ext,     // machine external
     input  logic        irq_ext_s,   // supervisor external
     input  logic [63:0] mtime,       // read through the time CSR
+    input  logic        dma_write,   // another bus master is writing memory
 
     // One outstanding access; valid is held until ready.
     output logic        mem_valid,
@@ -194,7 +200,6 @@ module wattcore #(
     end
     wire branch_legal = f3 != 2 && f3 != 3;
 
-    wire [63:0] pc_next = pc + (ir_short ? 64'd2 : 64'd4);
     wire [63:0] target = is_jal ? pc + imm_j
                        : is_jalr ? (a + imm_i) & ~64'd1
                        : (is_branch && taken) ? pc + imm_b
@@ -209,7 +214,10 @@ module wattcore #(
     wire [7:0] size_mask = f3[1:0] == 0 ? 8'h01 : f3[1:0] == 1 ? 8'h03
                          : f3[1:0] == 2 ? 8'h0F : 8'hFF;
 
-    wire [63:0] shifted = mem_rdata >> {ea[2:0], 3'b000};
+    wire        dc_hit;               // the data cache answers this load
+    wire [63:0] load_word;
+    wire [63:0] shifted = load_word >> {ea[2:0], 3'b000};
+    wire        mem_done = dc_hit || (mem_valid && mem_ready);
     logic [63:0] load_val;
     always_comb begin
         case (f3)
@@ -254,13 +262,17 @@ module wattcore #(
 
     wire fetching  = acting == FETCH || acting == FETCH2;
     wire accessing = fetching || acting == MEM || acting == AMOW;
+    // While an instruction executes, the fetch path looks up the one after it.
+    wire prefetch = FASTFETCH && state == EXEC;
+    wire insn = fetching || prefetch;        // the address is for an instruction
     // An instruction that straddles two 8-byte words takes a second fetch.
-    wire [63:0] fetch_addr = (acting == FETCH2) ? pc + 64'd2 : pc;
-    wire [63:0] va = fetching ? fetch_addr : ea;
+    wire [63:0] pc_next = pc + (ir_short ? 64'd2 : 64'd4);
+    wire [63:0] fetch_addr = (acting == FETCH2) ? pc + 64'd2 : prefetch ? pc_next : pc;
+    wire [63:0] va = insn ? fetch_addr : ea;
     wire need_write = is_store || is_fstore || is_sc || (is_amo && !is_lr);
     wire [63:0] fault_cause = fetching ? 64'd12 : need_write ? 64'd15 : 64'd13;
 
-    wire [1:0] acc_priv  = (!fetching && mprv) ? mpp : priv;
+    wire [1:0] acc_priv  = (!insn && mprv) ? mpp : priv;
     wire       translate = satp[63:60] == 4'd8 && acc_priv != 2'd3;
     wire       canonical = va[63:39] == {25{va[38]}};
 
@@ -296,8 +308,8 @@ module wattcore #(
 
     wire f_r = hit_flags[1], f_w = hit_flags[2], f_x = hit_flags[3];
     wire f_u = hit_flags[4], f_a = hit_flags[6], f_d = hit_flags[7];
-    wire user_ok = (acc_priv == 2'd0) ? f_u : (!f_u || (sum && !fetching));
-    wire kind_ok = fetching ? f_x : need_write ? (f_w && f_d) : (f_r || (mxr && f_x));
+    wire user_ok = (acc_priv == 2'd0) ? f_u : (!f_u || (sum && !insn));
+    wire kind_ok = insn ? f_x : need_write ? (f_w && f_d) : (f_r || (mxr && f_x));
     wire perm    = user_ok && kind_ok && f_a;
 
     wire [63:0] pa        = translate ? {8'b0, hit_pa} : va;
@@ -343,10 +355,49 @@ module wattcore #(
 
     wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
 
-    assign mem_valid = state == WALK || (live && tx_ok && !(fetching && ic_hit));
+    assign mem_valid = state == WALK || (live && tx_ok && !(fetching && ic_hit) && !dc_hit);
     assign mem_addr  = (state == WALK) ? {8'b0, walk_addr} : pa;
     assign mem_wdata = (state == AMOW ? amo_new : is_fstore ? fregs[rs2] : b) << {ea[2:0], 3'b000};
     assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
+
+    // ------------------------------------------------------------ data cache
+    // Physically indexed and tagged, DRAM only. Atomics go to memory.
+    localparam int DIDX = $clog2(DCACHE_LINES);
+    logic [63:0]             dc_data [DCACHE_LINES];
+    logic [28-DIDX-1:0]      dc_tag  [DCACHE_LINES];
+    logic [DCACHE_LINES-1:0] dc_valid;
+    wire [DIDX-1:0]     dc_idx    = pa[3 +: DIDX];
+    wire [28-DIDX-1:0]  dc_pa_tag = pa[30:3+DIDX];
+    wire                dc_able   = DCACHE && pa[63:31] == 33'd1;
+    wire                dc_match  = dc_valid[dc_idx] && dc_tag[dc_idx] == dc_pa_tag;
+    wire                plain_load = state == MEM && (is_load || is_fload);
+    assign dc_hit    = plain_load && tx_ok && dc_able && dc_match && !dma_write;
+    assign load_word = dc_hit ? dc_data[dc_idx] : mem_rdata;
+
+    wire dc_fill  = plain_load && !dc_hit && mem_valid && mem_ready && dc_able;
+    wire dc_store = store_now && mem_valid && mem_ready && dc_able && dc_match;
+    always_ff @(posedge clk) begin
+        if (dc_fill) begin
+            dc_data[dc_idx] <= mem_rdata;
+            dc_tag[dc_idx]  <= dc_pa_tag;
+        end else if (dc_store) begin
+            for (int i = 0; i < 8; i++)
+                if (mem_wstrb[i]) dc_data[dc_idx][8*i +: 8] <= mem_wdata[8*i +: 8];
+        end
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n)         dc_valid <= '0;
+        else if (dma_write) dc_valid <= '0;
+        else if (dc_fill)   dc_valid[dc_idx] <= 1'b1;
+    end
+
+    // ------------------------------------------------------------ fetch-ahead
+    // Only after instructions that go straight on and change nothing about how
+    // the next one is fetched.
+    wire straight = is_lui || is_auipc || (is_alu && alu_legal) ||
+                    (is_branch && branch_legal && !taken);
+    wire chain = prefetch && !trap && straight && ic_hit &&
+                 (is_short || fetch_addr[2:1] != 2'b11);
 
     // ------------------------------------------------------------------ CSRs
     logic        seip, stip, ssip;
@@ -505,7 +556,7 @@ module wattcore #(
                 wen  = fpu_to_int;
                 wval = fpu_result;
             end
-            MEM: if (mem_valid && mem_ready && (!is_amo || is_lr || is_sc)) begin
+            MEM: if (mem_done && (!is_amo || is_lr || is_sc)) begin
                 done = 1'b1;
                 wen  = is_load || is_amo;
                 wval = is_sc ? 64'd0 : load_val;
@@ -528,7 +579,7 @@ module wattcore #(
         if (wen && rd != 0) regs[rd] <= wval;
     end
 
-    wire fload_done = state == MEM && is_fload && mem_valid && mem_ready;
+    wire fload_done = state == MEM && is_fload && mem_done;
     wire fpu_to_f   = state == FPU && fpu_done && !fpu_to_int;
     assign fpu_start = state == EXEC && !trap && is_fpop;
     always_ff @(posedge clk) begin
@@ -607,7 +658,7 @@ module wattcore #(
                     d_rem   <= d_diff[64] ? d_shift[63:0] : d_diff[63:0];
                     d_quot  <= {d_quot[62:0], !d_diff[64]};
                 end
-                MEM: if (mem_valid && mem_ready) begin
+                MEM: if (mem_done) begin
                     if (is_lr) begin
                         res_valid <= 1'b1;
                         res_addr  <= ea;
@@ -664,6 +715,12 @@ module wattcore #(
                     priv     <= {1'b0, spp};
                     spp      <= 1'b0;
                     mprv     <= 1'b0;
+                end
+                if (chain) begin                   // already fetched: no FETCH
+                    ir       <= is_short ? expanded : window;
+                    ir_raw   <= window[15:0];
+                    ir_short <= is_short;
+                    state    <= EXEC;
                 end
                 if (state == EXEC && is_csr && csr_write) begin
                     case (csr)

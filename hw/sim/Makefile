@@ -4,11 +4,18 @@ FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
 
-test: test-dts test-uncore test-gpu test-fpu test-soc test-isa
+test: test-dts test-uncore test-gpu test-fpu test-soc test-isa bench
 
 # The device tree must compile.
 test-dts:
 	dtc -I dts -O dtb -o wattstone.dtb ../../sw/linux/arch/riscv/boot/dts/wattstone.dts
+
+# Speed of the CPU with and without its data cache and fetch-ahead.
+bench:
+	verilator $(VFLAGS) --top-module tb_isa -GSETS=256 -GWAYS=4 -GDCACHE=0 -GFASTFETCH=0 --Mdir obj_bench_before $(SOC) tb_isa.sv
+	verilator $(VFLAGS) --top-module tb_isa -GSETS=256 -GWAYS=4 --Mdir obj_bench_after $(SOC) tb_isa.sv
+	./run_bench.sh ./obj_bench_before/Vtb_isa ./obj_bench_after/Vtb_isa $(CROSS) > bench.md
+	cat bench.md
 
 # The GPU on its own: kernels with branches, part blocks, errors and aborts,
 # compared with the JavaScript model.
@@ -103,4 +110,4 @@ test-isa:
 	./run_isa.sh $(RISCV_TESTS) ./obj_isa/Vtb_isa $(CROSS)
 
 clean:
-	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt obj_gpu gpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex
+	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt obj_bench_before obj_bench_after bench bench.md obj_gpu gpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex

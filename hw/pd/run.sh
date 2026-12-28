@@ -16,10 +16,10 @@ case $block in
     npu) top=wattstone_npu ;;
     tpu) top=wattstone_tpu ;;
     fpu) top=wattcore_fpu ;;
-    cpu) top=wattcore params='ICACHE 0' ;;
-    # The shared cache is 2 sets of 2 ways and there is no instruction cache:
-    # both would be SRAM macros in a real chip.
-    soc) top=wattstone_soc params='SETS 2 WAYS 2 ICACHE 0' util=35
+    cpu) top=wattcore params='ICACHE 0 DCACHE 0' ;;
+    # The shared cache is 2 sets of 2 ways and the CPU has no caches of its
+    # own: they would all be SRAM macros in a real chip.
+    soc) top=wattstone_soc params='SETS 2 WAYS 2 ICACHE 0 DCACHE 0' util=35
          extra='export DETAILED_ROUTE_ARGS = -droute_end_iter 6' ;;
     *) echo "unknown block $block" >&2; exit 1 ;;
 esac

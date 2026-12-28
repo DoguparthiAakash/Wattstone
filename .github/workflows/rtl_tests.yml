@@ -2,9 +2,9 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**', 'web/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/bench/**', 'sw/linux_boot/**', 'web/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/linux_boot/**', 'web/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/bench/**', 'sw/linux_boot/**', 'web/**']
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   simulate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler gcc-riscv64-linux-gnu

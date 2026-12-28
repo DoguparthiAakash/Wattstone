@@ -14,6 +14,8 @@
 // Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
 module wattstone_soc #(
     parameter bit ICACHE = 1,
+    parameter bit DCACHE = 1,
+    parameter bit FASTFETCH = 1,
     parameter SETS = 256,
     parameter WAYS = 4
 )(
@@ -93,7 +95,10 @@ module wattstone_soc #(
 
     logic [63:0] mtime;
 
-    wattcore #(.ICACHE(ICACHE)) u_cpu (
+    wattcore #(.ICACHE(ICACHE), .DCACHE(DCACHE), .FASTFETCH(FASTFETCH)) u_cpu (
+        // The accelerators' writes empty the data cache, from the request to
+        // the response.
+        .dma_write(|s_awvalid[3:1] || |s_bvalid[3:1]),
         .clk, .rst_n, .mtime, .irq_soft, .irq_timer,
         .irq_ext(irq_ext[0]), .irq_ext_s(irq_ext[1]), .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
     );

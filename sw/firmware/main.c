@@ -283,6 +283,8 @@ int main(void)
         buf[N + i] = b;
         buf[2 * N + i] = 0;
     }
+    for (unsigned i = 0; i < N; i++)          /* cache the result area */
+        if (*(volatile __typeof__(buf[0]) *)&buf[2 * N + i] != 0) return 23;
     GPU_BASE = (uint32_t)buf;
     GPU_CTRL = 0;
     GPU_THREADS = N;
