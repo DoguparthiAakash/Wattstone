@@ -45,6 +45,8 @@ There is no 3D acceleration.
 (GPL-2.0, built from its own sources) to run under OpenSBI. Choose the
 resulting `u-boot.bin` in the page to boot an ISO through UEFI, or to open the
 `eficonfig` setup menu. There is no legacy BIOS; that exists only on x86.
+Rocky Linux's installer needs this route: started from the CD's kernel instead,
+it fails with "Could not determine system architecture" because there is no UEFI.
 
     node web/test/boot.js setup <u-boot.bin>
     node web/test/boot.js uefi  <u-boot.bin> <file.iso>
