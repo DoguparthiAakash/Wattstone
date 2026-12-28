@@ -239,7 +239,7 @@ class Gpu {
         if (op === 1 && nzp & (ins >> 9 & 7)) next = ins & 255;
         for (let i = 0; i < n; i++) {
           const r = regs[i], x = r[s], y = r[t];
-          let v = -1;
+          let v;                                   // what goes into rd, if anything
           if (op === 2) { if (i === 0) flags = (x !== y ? 4 : 0) | (x === y ? 2 : 0); }
           else if (op === 3) v = x + y;
           else if (op === 4) v = x - y;
@@ -252,7 +252,7 @@ class Gpu {
             else if (op === 7) v = ram[off];
             else ram[off] = y;
           }
-          if (v !== -1 && d < 13) r[d] = v;
+          if (v !== undefined && d < 13) r[d] = v;
         }
         nzp = flags; pc = next;
       }

@@ -77,32 +77,16 @@ module wattstone_gpu (
     wire       last_block = remaining <= LANES;
 
     // Operands of every lane, and the arithmetic result.
-    logic [7:0] x [LANES];
-    logic [7:0] y [LANES];
-    logic [7:0] result [LANES];
+    wire [LANES-1:0][7:0] x, y, result;
 
-    function automatic logic [7:0] read_reg(input logic [3:0] n, input logic [1:0] l,
-                                            input logic [7:0] stored);
-        case (n)
-            4'd13:   read_reg = block;
-            4'd14:   read_reg = 8'(LANES);
-            4'd15:   read_reg = {6'b0, l};
-            default: read_reg = stored;
-        endcase
-    endfunction
-
-    always_comb begin
-        for (int l = 0; l < LANES; l++) begin
-            x[l] = read_reg(rs, 2'(l), regs[{2'(l), rs}]);
-            y[l] = read_reg(rt, 2'(l), regs[{2'(l), rt}]);
-            case (op)
-                4'd3:    result[l] = x[l] + y[l];
-                4'd4:    result[l] = x[l] - y[l];
-                4'd5:    result[l] = x[l] * y[l];
-                4'd6:    result[l] = y[l] == 0 ? 8'hFF : x[l] / y[l];
-                default: result[l] = instruction[7:0];
-            endcase
-        end
+    for (genvar l = 0; l < LANES; l++) begin : lanes
+        assign x[l] = rs == 4'd13 ? block : rs == 4'd14 ? 8'(LANES) : rs == 4'd15 ? 8'(l) : regs[{2'(l), rs}];
+        assign y[l] = rt == 4'd13 ? block : rt == 4'd14 ? 8'(LANES) : rt == 4'd15 ? 8'(l) : regs[{2'(l), rt}];
+        assign result[l] = op == 4'd3 ? x[l] + y[l]
+                         : op == 4'd4 ? x[l] - y[l]
+                         : op == 4'd5 ? x[l] * y[l]
+                         : op == 4'd6 ? (y[l] == 0 ? 8'hFF : x[l] / y[l])
+                         : instruction[7:0];
     end
 
     wire writes_result = op == 4'd3 || op == 4'd4 || op == 4'd5 || op == 4'd6 || op == 4'd9;
