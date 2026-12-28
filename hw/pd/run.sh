@@ -52,10 +52,13 @@ make -C $flow DESIGN_CONFIG="$out/config.mk" WORK_HOME="$out/work" || status=$?
 results=$out/work/results/sky130hd/$block/base
 cp -r "$out/work/reports/sky130hd/$block/base" "$out/reports" 2>/dev/null || true
 if [ -f "$results/6_final.gds" ]; then
-    QT_QPA_PLATFORM=offscreen klayout -b -r "$here/render.py" \
-        -rd gds="$results/6_final.gds" -rd lyp=$flow/platforms/sky130hd/sky130hd.lyp \
-        -rd png="$out/wattstone-$block.png"
     gzip -9 -c "$results/6_final.gds" > "$out/wattstone-$block.gds.gz"
+    # The container has KLayout as a Python module, not as a program.
+    /opt/orfs-python/bin/python3 "$here/render.py" "$results/6_final.gds" \
+        $flow/platforms/sky130hd/sky130hd.lyp "$out/wattstone-$block.png" ||
+        echo "::warning::could not draw the picture of $block"
+else
+    status=1
 fi
 rm -rf "$out/work"
 exit $status

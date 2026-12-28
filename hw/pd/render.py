@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-# klayout -b -r render.py -rd gds=... -rd lyp=... -rd png=...
-import pya
+# Draws a GDSII file: python3 render.py <gds> <layer properties> <png>
+import sys
 
-view = pya.LayoutView()
+import klayout.lay as lay
+
+gds, lyp, png = sys.argv[1:4]
+view = lay.LayoutView()
 view.set_config("background-color", "#000000")
 view.set_config("text-visible", "false")
 view.set_config("grid-show-ruler", "false")
