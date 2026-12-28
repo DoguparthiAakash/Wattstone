@@ -1,2 +1,5 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Left out of GitHub's "Source code" downloads: third-party trees that no
+# Wattstone build uses and that may not be redistributable (see THIRD_PARTY.md).
+hw/rtl/ip/cpu/XiangShan-kunminghu-v3 export-ignore
+hw/rtl/ip/gpu/OpenGPU-master export-ignore
+hw/rtl/ip/tiny-gpu export-ignore
