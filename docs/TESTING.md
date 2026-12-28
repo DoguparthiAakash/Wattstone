@@ -17,6 +17,7 @@ make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
 | Target | Checks |
 |---|---|
 | `test-uncore` | Arbiter and cache under random traffic from four masters |
+| `test-gpu` | 300 random GPU kernels (branches, loops, part blocks, memory errors, aborts) against the JavaScript model |
 | `test-soc` | C firmware: GPU, NPU, TPU jobs, timer, software and PLIC interrupts, serial port in and out, with and without the instruction cache |
 | `test-dts` | The Linux device tree compiles |
 | `test-linux` | A minimal Linux 6.18 kernel boots to a test `/init` that checks fork, memory and timers (needs `LINUX=<source tree>` and `OPENSBI=<checkout>`) |

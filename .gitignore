@@ -8,3 +8,4 @@ firmware.hex
 firmware*.bin
 firmware*.hex
 hw/sim/fpu_vectors.txt
+hw/sim/gpu_vectors.txt

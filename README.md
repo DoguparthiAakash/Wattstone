@@ -298,7 +298,7 @@ cd ../qemu
 `hw/rtl/soc/wattstone_soc.sv` is a simulated SoC built around **Wattcore**
 (`hw/rtl/cpu/wattcore.sv`), Wattstone's own RV64GC core (with a floating-point unit, `wattcore_fpu.sv`) with supervisor mode, Sv39 virtual memory, an instruction
 cache and interrupts.
-It shares memory through the system level cache with tiny-gpu, a small INT8
+It shares memory through the system level cache with a small SIMT GPU, an INT8
 matrix NPU and a systolic-array TPU.
 With Verilator, a RISC-V GCC and a riscv-tests checkout installed:
 `make -C hw/sim test RISCV_TESTS=/path/to/riscv-tests`.

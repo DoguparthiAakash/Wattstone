@@ -1,16 +1,22 @@
 UNCORE = ../rtl/interconnect/wattstone_axi_arbiter.sv ../rtl/slc/system_level_cache.sv ../rtl/wattstone_uncore.sv
-GPUDIR = ../rtl/ip/tiny-gpu/src
-GPU    = $(addprefix $(GPUDIR)/,alu.sv lsu.sv pc.sv registers.sv decoder.sv fetcher.sv scheduler.sv core.sv dispatch.sv dcr.sv controller.sv gpu.sv)
-SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore_fpu.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv ../rtl/soc/wattstone_plic.sv ../rtl/soc/wattstone_uart.sv $(UNCORE) ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
+SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore_fpu.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv ../rtl/soc/wattstone_plic.sv ../rtl/soc/wattstone_uart.sv $(UNCORE) ../rtl/gpu/wattstone_gpu.sv ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
 FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
 
-test: test-dts test-uncore test-fpu test-soc test-isa
+test: test-dts test-uncore test-gpu test-fpu test-soc test-isa
 
 # The device tree must compile.
 test-dts:
 	dtc -I dts -O dtb -o wattstone.dtb ../../sw/linux/arch/riscv/boot/dts/wattstone.dts
+
+# The GPU on its own: kernels with branches, part blocks, errors and aborts,
+# compared with the JavaScript model.
+GPU_JOBS ?= 300
+test-gpu:
+	node gen_gpu_vectors.js $(GPU_JOBS) > gpu_vectors.txt
+	verilator $(VFLAGS) --top-module tb_gpu --Mdir obj_gpu ../rtl/gpu/wattstone_gpu.sv tb_gpu.sv
+	./obj_gpu/Vtb_gpu +vectors=gpu_vectors.txt
 
 # The floating-point unit against the JavaScript one, which computes exactly.
 FPU_VECTORS ?= 400000
@@ -29,9 +35,9 @@ firmware.hex: $(FW)/start.S $(FW)/main.c $(FW)/link.ld
 	python3 -c "d=open('firmware.bin','rb').read(); d+=bytes(-len(d)%32); print('\n'.join(d[i:i+32][::-1].hex() for i in range(0,len(d),32)))" > $@
 
 test-soc: firmware.hex
-	verilator $(VFLAGS) --top-module tb_soc --Mdir obj_soc $(SOC) tb_soc.sv $(GPU)
+	verilator $(VFLAGS) --top-module tb_soc --Mdir obj_soc $(SOC) tb_soc.sv
 	./obj_soc/Vtb_soc
-	verilator $(VFLAGS) --top-module tb_soc -GICACHE=0 --Mdir obj_soc_noic $(SOC) tb_soc.sv $(GPU)
+	verilator $(VFLAGS) --top-module tb_soc -GICACHE=0 --Mdir obj_soc_noic $(SOC) tb_soc.sv
 	./obj_soc_noic/Vtb_soc
 
 # Boot real firmware: OpenSBI, then a small supervisor-mode payload.
@@ -58,7 +64,7 @@ boot.hex: payload.bin boot.dtb
 	python3 -c "d=open('obj_sbi/platform/generic/firmware/fw_payload.bin','rb').read(); d+=bytes(-len(d)%32); print('\n'.join(d[i:i+32][::-1].hex() for i in range(0,len(d),32)))" > $@
 
 test-boot: boot.hex
-	verilator $(VFLAGS) --top-module tb_boot --Mdir obj_boot $(SOC) tb_boot.sv $(GPU)
+	verilator $(VFLAGS) --top-module tb_boot --Mdir obj_boot $(SOC) tb_boot.sv
 	./obj_boot/Vtb_boot | tee boot.log
 	grep -q 'OpenSBI v' boot.log
 	grep -q 'payload: all checks passed' boot.log
@@ -84,7 +90,7 @@ linux/boot.hex: linux/Image linux/boot.dtb
 	python3 -c "d=open('linux/sbi/platform/generic/firmware/fw_payload.bin','rb').read(); d+=bytes(-len(d)%32); print('\n'.join(d[i:i+32][::-1].hex() for i in range(0,len(d),32)))" > $@
 
 test-linux: linux/boot.hex
-	verilator $(VFLAGS) -O3 --x-assign fast --x-initial fast -CFLAGS -O3 -GMEM_LOG2=21 --top-module tb_boot --Mdir obj_boot_linux $(SOC) tb_boot.sv $(GPU)
+	verilator $(VFLAGS) -O3 --x-assign fast --x-initial fast -CFLAGS -O3 -GMEM_LOG2=21 --top-module tb_boot --Mdir obj_boot_linux $(SOC) tb_boot.sv
 	./obj_boot_linux/Vtb_boot +hex=linux/boot.hex "+marker=wattstone-init: done" +max-cycles=2000000000 | tee linux.log
 	grep -q 'wattstone-init: done' linux.log
 	grep -q 'BOOT PASS' linux.log
@@ -93,8 +99,8 @@ test-linux: linux/boot.hex
 RISCV_TESTS ?= riscv-tests
 
 test-isa:
-	verilator $(VFLAGS) --top-module tb_isa --Mdir obj_isa $(SOC) tb_isa.sv $(GPU)
+	verilator $(VFLAGS) --top-module tb_isa --Mdir obj_isa $(SOC) tb_isa.sv
 	./run_isa.sh $(RISCV_TESTS) ./obj_isa/Vtb_isa $(CROSS)
 
 clean:
-	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex
+	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt obj_gpu gpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex

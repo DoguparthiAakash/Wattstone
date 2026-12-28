@@ -76,8 +76,10 @@ async function main() {
       m.input(Buffer.from('\x022'));
     } else if (failed > 0 && Date.now() - failed > 60000) {
       failed = -1;
-      m.input(Buffer.from('journalctl -b --no-pager | grep -iE -A25 "traceback|Modules.Storage" | tail -150; ' +
-        'tail -n 40 /tmp/anaconda.log /tmp/storage.log /tmp/program.log\r'));
+      // Cat in small pieces: the storage module's own lines first, then run it by hand.
+      m.input(Buffer.from('journalctl -b --no-pager | grep "Modules.Storage" | cut -c 40- | tail -n 60; ' +
+        'DBUS_STARTER_ADDRESS=$(cat /run/anaconda/bus.address) timeout 600 python3 -m pyanaconda.modules.storage 2>&1 | tail -n 60; ' +
+        'tail -n 20 /tmp/storage.log\r'));
       for (const until = Date.now() + 15 * 60000; Date.now() < until && !/\$ $|# $/.test(text.slice(-3));) {
         m.run(1e6);
         if (m.waiting) m.sleep(500000);

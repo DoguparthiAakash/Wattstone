@@ -202,7 +202,7 @@ class Uart {
   }
 }
 
-// The tiny-gpu: 16-bit instructions, 8-bit registers, blocks of four threads.
+// The GPU (hw/rtl/gpu): 16-bit instructions, 8-bit registers, blocks of four threads.
 class Gpu {
   constructor(machine) {
     this.m = machine;
@@ -1327,7 +1327,7 @@ function wide(f3, aLo, aHi, bLo, bHi) {
   return [Number(r & 0xFFFFFFFFn) | 0, Number(r >> 32n) | 0];
 }
 
-const api = { Machine, expand, RAM_BASE, OverlayDisk, CHUNK };
+const api = { Machine, Gpu, expand, RAM_BASE, OverlayDisk, CHUNK };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Wattstone = api;
 })(typeof self !== 'undefined' ? self : this);

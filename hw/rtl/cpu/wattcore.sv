@@ -30,7 +30,7 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK, FPU} state_t;
+    typedef enum logic [3:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK, FPU, MUL} state_t;
     state_t state, ret;            // ret: state to resume after a page walk
     state_t acting;                // the state whose access is being served
     assign acting = (state == WALK) ? ret : state;
@@ -141,11 +141,23 @@ module wattcore #(
     end
 
     // -------------------------------------------------------------- multiply
+    // Two cycles: four 33-bit partial products are registered during EXEC and
+    // added during MUL, so no 64x64 multiplier sits in one clock period.
     wire a_signed = f3 == 3'b001 || f3 == 3'b010;
     wire b_signed = f3 == 3'b001;
-    wire signed [129:0] ma = $signed({{66{a_signed && a[63]}}, a});
-    wire signed [129:0] mb = $signed({{66{b_signed && b[63]}}, b});
-    wire signed [129:0] prod = ma * mb;
+    wire signed [32:0] a_lo = $signed({1'b0, a[31:0]});
+    wire signed [32:0] b_lo = $signed({1'b0, b[31:0]});
+    wire signed [32:0] a_hi = $signed({a_signed && a[63], a[63:32]});
+    wire signed [32:0] b_hi = $signed({b_signed && b[63], b[63:32]});
+    logic signed [65:0] p_ll, p_lh, p_hl, p_hh;
+    always_ff @(posedge clk) if (state == EXEC) begin
+        p_ll <= a_lo * b_lo;
+        p_lh <= a_lo * b_hi;
+        p_hl <= a_hi * b_lo;
+        p_hh <= a_hi * b_hi;
+    end
+    wire signed [66:0] p_mid = 67'(p_lh) + 67'(p_hl);
+    wire [127:0] prod = 128'(p_ll) + {{29{p_mid[66]}}, p_mid, 32'b0} + {p_hh[63:0], 64'b0};
     wire [63:0] mul_res = is_opw ? {{32{prod[31]}}, prod[31:0]}
                         : (f3 == 0) ? prod[63:0] : prod[127:64];
 
@@ -473,16 +485,20 @@ module wattcore #(
                 done = 1'b1;
                 wen  = 1'b1;
                 wval = 64'd1;
-            end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem &&
+            end else if (!trap && !is_load && !is_store && !is_amo && !is_divrem && !is_mul &&
                          !is_fload && !is_fstore && !is_fpop) begin
                 done = 1'b1;
                 wen  = !(is_branch || is_fence || is_mret || is_sret || is_wfi || is_sfence);
                 wval = is_lui ? imm_u
                      : is_auipc ? pc + imm_u
                      : (is_jal || is_jalr) ? pc_next
-                     : is_mul ? mul_res
                      : is_csr ? csr_rd
                      : alu;
+            end
+            MUL: begin
+                done = 1'b1;
+                wen  = 1'b1;
+                wval = mul_res;
             end
             FPU: if (fpu_done) begin
                 done = 1'b1;
@@ -575,6 +591,7 @@ module wattcore #(
                     if (is_load || is_store || is_fload || is_fstore ||
                         (is_amo && !sc_fail)) state <= MEM;
                     else if (is_fpop) state <= FPU;
+                    else if (is_mul) state <= MUL;
                     else if (is_divrem) begin
                         state   <= DIV;
                         d_count <= 7'd64;
