@@ -1,8 +1,8 @@
 # Manufacturing readiness
 
 **This design cannot be sent to a chip factory as it is.** It is RTL
-(SystemVerilog source) that passes simulation. A factory needs a finished
-physical layout (GDSII) for its own process, and there is none.
+(SystemVerilog source) that passes simulation, with trial layouts. A factory
+needs a finished, checked layout of a complete chip, and there is none.
 
 ## What has been checked
 
@@ -30,7 +30,7 @@ physical layout (GDSII) for its own process, and there is none.
 | Test and debug | No scan chains, memory BIST or RISC-V debug module |
 | CPU | No PMP (memory protection) and no misaligned access support |
 | Verification | No FPGA prototype, formal proofs, coverage measurement or gate-level simulation |
-| Layout | No floorplan, final floorplan and pads, antenna fixes, DRC/LVS sign-off |
+| Layout | No final floorplan or pads; antenna violations not fixed; no DRC/LVS sign-off |
 
 ## A sensible order
 

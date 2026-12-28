@@ -13,7 +13,7 @@ trap 'rm -rf "$stage"' EXIT
 
 rtl=$stage/wattstone-rtl-$version
 git ls-files hw/rtl/cpu/wattcore\* hw/rtl/gpu hw/rtl/soc hw/rtl/interconnect hw/rtl/slc \
-    hw/rtl/wattstone_uncore.sv hw/sim hw/synth/synth.sh sw/firmware sw/boot_test sw/ai \
+    hw/rtl/wattstone_uncore.sv hw/sim hw/synth/synth.sh hw/pd sw/firmware sw/boot_test sw/bench sw/ai \
     sw/linux/arch/riscv/boot/dts web/wattstone.js web/fpu.js docs/TESTING.md LICENSE NOTICE |
 while read -r f; do
     case $f in *.pyc) continue;; esac
