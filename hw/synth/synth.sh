@@ -3,9 +3,12 @@
 # Turns the SoC into generic logic gates with Yosys and reports their number.
 # It checks that the design can be synthesised; it is not a chip layout, and
 # there is no timing, area or power result. Needs sv2v and yosys.
-#   hw/synth/synth.sh <output directory>
+#   hw/synth/synth.sh [--convert] <output directory>
+# With --convert it only writes the design as plain Verilog (no Yosys needed).
 set -e
 rtl=$(cd "$(dirname "$0")/../rtl" && pwd)
+convert_only=
+if [ "${1:-}" = --convert ]; then convert_only=1; shift; fi
 out=${1:?output directory}
 mkdir -p "$out"
 "${SV2V:-sv2v}" -I"$rtl" \
@@ -14,6 +17,7 @@ mkdir -p "$out"
     "$rtl"/interconnect/wattstone_axi_arbiter.sv "$rtl"/slc/system_level_cache.sv "$rtl"/wattstone_uncore.sv \
     "$rtl"/gpu/wattstone_gpu.sv "$rtl"/soc/wattstone_gpu_mmio.sv "$rtl"/soc/wattstone_npu.sv "$rtl"/soc/wattstone_tpu.sv \
     "$rtl"/soc/wattstone_soc.sv > "$out/wattstone_soc.v"
+[ -z "$convert_only" ] || exit 0
 # The shared cache is made tiny: a real chip uses SRAM macros for it, which
 # generic synthesis does not have, so its size here would mean nothing.
 yosys -q -l "$out/synth.log" -p "

@@ -1,13 +1,18 @@
 name: Release archives
 
 # When a release is published by hand, build the two archives from its tag and
-# attach them to it.
+# attach them to it, with the GDSII layouts if their run has finished. If it
+# had not, use "Re-run all jobs" on this run once it has.
 on:
   release:
     types: [published]
 
 permissions:
   contents: write
+  actions: read
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
 
 jobs:
   archives:
@@ -15,20 +20,33 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu zip
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
           git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
       - name: Build the archives
-        env:
-          TAG: ${{ github.event.release.tag_name }}
         run: |
           CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
           node web/test/boot.js selftest
           release/package.sh "${TAG#v}" /tmp/out
-      - name: Attach them to the release
+      # The layouts take hours, so they come from the GDSII run of the same commit.
+      - name: Add the GDSII layouts
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow gds.yml --commit "$(git rev-parse HEAD)" --status completed \
+                  --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ -z "$run" ]; then
+              echo "::warning::No finished GDSII run for this commit; run this workflow again when there is one."
+          elif gh run download "$run" --pattern 'gds-*' --dir /tmp/gds; then
+              find /tmp/gds -name '*.gds.gz' -exec cp {} /tmp/out/ \;
+              find /tmp/gds -name '*.png' -exec cp {} /tmp/out/ \;
+              (cd /tmp/out && sha256sum *.zip *.gds.gz *.png > SHA256SUMS.txt) 2>/dev/null || true
+          fi
+      - name: Attach everything to the release
+        env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" /tmp/out/* --clobber
