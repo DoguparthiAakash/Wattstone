@@ -11,12 +11,9 @@ convert_only=
 if [ "${1:-}" = --convert ]; then convert_only=1; shift; fi
 out=${1:?output directory}
 mkdir -p "$out"
-"${SV2V:-sv2v}" -I"$rtl" \
-    "$rtl"/cpu/wattcore_decompress.sv "$rtl"/cpu/wattcore_fpu.sv "$rtl"/cpu/wattcore.sv \
-    "$rtl"/soc/wattstone_clint.sv "$rtl"/soc/wattstone_plic.sv "$rtl"/soc/wattstone_uart.sv \
-    "$rtl"/interconnect/wattstone_axi_arbiter.sv "$rtl"/slc/system_level_cache.sv "$rtl"/wattstone_uncore.sv \
-    "$rtl"/gpu/wattstone_gpu.sv "$rtl"/soc/wattstone_gpu_mmio.sv "$rtl"/soc/wattstone_npu.sv "$rtl"/soc/wattstone_tpu.sv \
-    "$rtl"/soc/wattstone_soc.sv > "$out/wattstone_soc.v"
+out=$(cd "$out" && pwd)
+# SV2V_FLAGS passes defines on, such as -DWATTSTONE_HARD_BLOCKS.
+(cd "$rtl" && "${SV2V:-sv2v}" -I"$rtl" ${SV2V_FLAGS:-} $(cat files.f)) > "$out/wattstone_soc.v"
 [ -z "$convert_only" ] || exit 0
 # The shared cache is made tiny: a real chip uses SRAM macros for it, which
 # generic synthesis does not have, so its size here would mean nothing.

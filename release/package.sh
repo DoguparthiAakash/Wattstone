@@ -1,7 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Makes the two release archives. Only Wattstone's own files go in: nothing
-# from hw/rtl/ip, and no U-Boot (GPL-2.0; build it with sw/firmware/uboot).
+# Makes the two release archives. Only Wattstone's own files go in: no U-Boot (GPL-2.0; build it with sw/firmware/uboot).
 #   release/package.sh <version> <output directory>
 # The JavaScript archive needs web/dist, built by web/build.sh.
 set -eu
@@ -12,8 +11,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 rtl=$stage/wattstone-rtl-$version
-git ls-files hw/rtl/cpu/wattcore\* hw/rtl/gpu hw/rtl/soc hw/rtl/interconnect hw/rtl/slc \
-    hw/rtl/wattstone_uncore.sv hw/sim hw/synth/synth.sh hw/pd sw/firmware sw/boot_test sw/bench sw/ai \
+git ls-files hw/rtl hw/sim hw/synth/synth.sh hw/pd sw/firmware sw/boot_test sw/bench sw/ai \
     sw/linux/arch/riscv/boot/dts web/wattstone.js web/fpu.js docs/TESTING.md LICENSE NOTICE |
 while read -r f; do
     case $f in *.pyc) continue;; esac

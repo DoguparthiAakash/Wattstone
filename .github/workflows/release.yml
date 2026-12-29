@@ -50,7 +50,8 @@ jobs:
           elif gh run download "$run" --pattern 'gds-*' --dir /tmp/gds; then
               find /tmp/gds -name '*.gds.gz' -exec cp {} /tmp/out/ \;
               find /tmp/gds -name '*.png' -exec cp {} /tmp/out/ \;
-              (cd /tmp/out && sha256sum *.zip *.gds.gz *.png > SHA256SUMS.txt) 2>/dev/null || true
+              find /tmp/gds -name '*.svg' -exec cp {} /tmp/out/ \;
+              (cd /tmp/out && sha256sum *.zip *.gds.gz *.png $(ls *.svg 2>/dev/null) > SHA256SUMS.txt) 2>/dev/null || true
           fi
       - name: Attach everything to the release
         env:

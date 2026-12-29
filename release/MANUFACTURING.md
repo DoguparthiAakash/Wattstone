@@ -15,9 +15,10 @@ needs a finished, checked layout of a complete chip, and there is none.
   instruction cache, data cache and TLB as flip-flops), TPU 56,000, FPU 41,000,
   GPU 19,000, NPU 17,000, the rest under 15,000. These are not gates of any real
   process and say nothing about area, speed or power.
-- GDSII layouts on SkyWater 130 nm with OpenROAD (`hw/pd/run.sh`). They leave
-  out the CPU caches, have no pads and have not passed design rule or
-  layout-against-schematic checks.
+- A trial layout on SkyWater 130 nm with OpenROAD (`hw/pd/run.sh`): the CPU
+  cluster, GPU and neural engine are built as blocks, then placed and wired on
+  one die. It leaves out the CPU caches and most of the shared cache, has no
+  pads and has not passed design rule or layout-against-schematic checks.
 
 ## What is missing before a chip can be made
 

@@ -85,12 +85,12 @@ module tb_isa;
 
     always @(posedge clk) begin
         cycles <= cycles + 1;
-        if (rst_n && dut.mem_valid && dut.mem_ready && dut.mem_wstrb != 0 &&
-            dut.mem_addr == tohost) begin
-            if (dut.mem_wdata[31:0] != 1)
-                $fatal(1, "FAIL: test case %0d", dut.mem_wdata[31:0] >> 1);
+        if (rst_n && dut.u_cpu.mem_valid && dut.u_cpu.mem_ready && dut.u_cpu.mem_wstrb != 0 &&
+            dut.u_cpu.mem_addr == tohost) begin
+            if (dut.u_cpu.mem_wdata[31:0] != 1)
+                $fatal(1, "FAIL: test case %0d", dut.u_cpu.mem_wdata[31:0] >> 1);
             $display("PASS");
-            $display("cycles %0d instructions %0d", cycles, dut.u_cpu.minstret);
+            $display("cycles %0d instructions %0d", cycles, dut.u_cpu.u_core.minstret);
             $finish;
         end
         if (cycles > 20000000) $fatal(1, "TIMEOUT");

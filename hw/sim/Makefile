@@ -1,5 +1,7 @@
-UNCORE = ../rtl/interconnect/wattstone_axi_arbiter.sv ../rtl/slc/system_level_cache.sv ../rtl/wattstone_uncore.sv
-SOC    = ../rtl/cpu/wattcore_decompress.sv ../rtl/cpu/wattcore_fpu.sv ../rtl/cpu/wattcore.sv ../rtl/soc/wattstone_clint.sv ../rtl/soc/wattstone_plic.sv ../rtl/soc/wattstone_uart.sv $(UNCORE) ../rtl/gpu/wattstone_gpu.sv ../rtl/soc/wattstone_soc.sv ../rtl/soc/wattstone_gpu_mmio.sv ../rtl/soc/wattstone_npu.sv ../rtl/soc/wattstone_tpu.sv
+RTL    = ../rtl
+UNCORE = $(RTL)/fabric/wattstone_axi_arbiter.sv $(RTL)/fabric/system_level_cache.sv $(RTL)/fabric/wattstone_uncore.sv
+# Every source file of the chip is listed once, in hw/rtl/files.f.
+SOC    = $(addprefix $(RTL)/,$(shell cat $(RTL)/files.f))
 FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
@@ -22,14 +24,14 @@ bench:
 GPU_JOBS ?= 300
 test-gpu:
 	node gen_gpu_vectors.js $(GPU_JOBS) > gpu_vectors.txt
-	verilator $(VFLAGS) --top-module tb_gpu --Mdir obj_gpu ../rtl/gpu/wattstone_gpu.sv tb_gpu.sv
+	verilator $(VFLAGS) --top-module tb_gpu --Mdir obj_gpu $(RTL)/gpu/wattstone_gpu.sv tb_gpu.sv
 	./obj_gpu/Vtb_gpu +vectors=gpu_vectors.txt
 
 # The floating-point unit against the JavaScript one, which computes exactly.
 FPU_VECTORS ?= 400000
 test-fpu:
 	node gen_fpu_vectors.js $(FPU_VECTORS) > fpu_vectors.txt
-	verilator $(VFLAGS) --top-module tb_fpu --Mdir obj_fpu ../rtl/cpu/wattcore_fpu.sv tb_fpu.sv
+	verilator $(VFLAGS) --top-module tb_fpu --Mdir obj_fpu $(RTL)/cpu/wattcore_fpu.sv tb_fpu.sv
 	./obj_fpu/Vtb_fpu +vectors=fpu_vectors.txt
 
 test-uncore:

@@ -130,12 +130,12 @@ module tb_boot #(parameter int MEM_LOG2 = 19);      // 32-byte lines: 19 = 16 MB
         end
         if (cycles != 0 && cycles % 50_000_000 == 0) begin
             $display("\n[sim] %0d million cycles, pc=%h priv=%0d", cycles / 1_000_000,
-                     dut.u_cpu.pc, dut.u_cpu.priv);
+                     dut.u_cpu.u_core.pc, dut.u_cpu.u_core.priv);
             $fflush();
         end
         if (failing_since != 0 && cycles - failing_since > 2_000_000)
             $fatal(1, "FAIL: the kernel or init reported a failure");
         if (cycles > max_cycles)
-            $fatal(1, "TIMEOUT pc=%h priv=%0d", dut.u_cpu.pc, dut.u_cpu.priv);
+            $fatal(1, "TIMEOUT pc=%h priv=%0d", dut.u_cpu.u_core.pc, dut.u_cpu.u_core.priv);
     end
 endmodule
