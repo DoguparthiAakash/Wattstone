@@ -21,10 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: as-is, gap: 100, margin: 60, config: ''}
-          - {name: fastroute, gap: 100, margin: 60, config: 'export GLOBAL_ROUTE_USE_CUGR = 0'}
-          - {name: roomy, gap: 300, margin: 200, config: ''}
-          - {name: roomy-fastroute, gap: 300, margin: 200, config: 'export GLOBAL_ROUTE_USE_CUGR = 0'}
+          - {name: columns-pins, gap: 300, margin: 200, row: '', band: 700, config: ''}
+          - {name: row, gap: 300, margin: 200, row: '1', band: 700, config: ''}
+          - {name: row-wide, gap: 450, margin: 200, row: '1', band: 1100, config: ''}
+          - {name: row-fastroute, gap: 300, margin: 200, row: '1', band: 700, config: 'export GLOBAL_ROUTE_USE_CUGR = 0'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -56,6 +56,6 @@ jobs:
         run: |
           docker pull -q "$ORFS"
           mkdir -p /tmp/out
-          docker run --rm -v "$PWD:/src:ro" -v /tmp/synth:/synth:ro -v /tmp/abstract:/abstract:ro -v /tmp/out:/out "$ORFS" \
+          docker run --rm -e ROW='${{ matrix.row }}' -e BAND=${{ matrix.band }} -v "$PWD:/src:ro" -v /tmp/synth:/synth:ro -v /tmp/abstract:/abstract:ro -v /tmp/out:/out "$ORFS" \
               bash /src/.github/trial/chip.sh /synth/wattstone_soc.v /out /abstract \
               ${{ matrix.gap }} ${{ matrix.margin }} '${{ matrix.config }}'
