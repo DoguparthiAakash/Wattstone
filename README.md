@@ -42,13 +42,15 @@ The layout flow ([`hw/pd/`](hw/pd/)) finishes the CPU cluster, GPU and neural
 engine as blocks, then places them on one die and wires them through the fabric:
 
 ```
-+----------------------+----------+----------------------+
-|                      |          |         GPU          |
-|     CPU cluster      |  Fabric  +----------------------+
-|                      |          |    Neural engine     |
-+----------------------+----------+----------------------+
-|                      Peripherals                       |
-+--------------------------------------------------------+
++------------------+-----------+------------------+
+|                  |    GPU    |                  |
+|   CPU cluster    +-----------+  Neural engine   |
+|                  |                              |
++------------------+------------------------------+
+|        Fabric: shared cache and arbiter         |
++-------------------------------------------------+
+|              Peripherals and pins               |
++-------------------------------------------------+
 ```
 
 It is a trial layout on the open SkyWater 130 nm process, not something a

@@ -2,13 +2,13 @@
 
 // Wattstone SoC, the top level. It only connects the five sections of the chip:
 //
-//   +----------------------+----------+----------------------+
-//   |                      |  fabric  |         GPU          |
-//   |     CPU cluster      |  shared  +----------------------+
-//   |   Wattcore, FPU,     |  cache,  |    Neural engine     |
-//   |       caches         | arbiter  |      NPU, TPU        |
-//   +----------------------+----------+----------------------+
-//   |          peripherals and pins            |  DDR port   |
+//   +------------------+-----------+------------------+
+//   |   CPU cluster    |    GPU    |  Neural engine   |
+//   | Wattcore, caches |           |     NPU, TPU     |
+//   +------------------+-----------+------------------+
+//   |        fabric: shared cache and arbiter         |
+//   +-------------------------------------------------+
+//   |              peripherals and pins               |
 //
 // Memory map:
 //   0x0010_0000 test registers (exposed as io_*)
