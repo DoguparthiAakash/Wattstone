@@ -52,7 +52,13 @@ die_w, die_h = core_w + MARGIN, core_h + MARGIN
     f'export DIE_AREA = 0 0 {die_w:.2f} {die_h:.2f}\n'
     f'export CORE_AREA = {MARGIN} {MARGIN} {core_w:.2f} {core_h:.2f}\n'
     f'export IO_CONSTRAINTS = {(out / "io.tcl").resolve()}\n'
-    'export GLOBAL_ROUTE_USE_CUGR = 0\n')
+    'export GLOBAL_ROUTE_USE_CUGR = 0\n'
+    # Antenna repair after routing drops diodes onto the finished wiring of this
+    # die and turned a nearly clean route into tens of thousands of shorts, so
+    # it is left out; the antenna report lists what remains. 'override' also lets
+    # the router run to completion, whatever run.sh asks for later.
+    'export SKIP_ANTENNA_REPAIR_POST_DRT = 1\n'
+    'override export DETAILED_ROUTE_ARGS =\n')
 
 
 def box(x, y, w, h, label, colour, opacity=0.85):
