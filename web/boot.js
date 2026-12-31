@@ -129,6 +129,9 @@ function makeDtb({ ramSize, cmdline, initrd, disk, hdd = false, fpu = true, scre
     str('compatible', `wattstone,${name}`); reg(base, size); cells('interrupts', irq);
     end();
   }
+  begin('qpu@70000000');
+  str('compatible', 'wattstone,qpu'); reg(0x70000000, 0x1000);
+  end();
   if (screen) {
     for (const [base, irq] of [[0x40001000, 5], [0x40002000, 6]]) {
       begin(`virtio_mmio@${base.toString(16)}`);

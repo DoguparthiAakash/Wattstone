@@ -7,9 +7,11 @@ needs a finished, checked layout of a complete chip, and there is none.
 ## What has been checked
 
 - Simulation with Verilator: the official RISC-V tests (236 cases), 400,000
-  floating-point vectors, 300 GPU kernels, firmware using the GPU, NPU and TPU,
+  floating-point vectors, 300 GPU kernels, random operations on the
+  quantum-like unit, firmware using the GPU, NPU, TPU and quantum-like cores,
   and an OpenSBI boot. A minimal Linux boots in simulation.
-- Generic synthesis with sv2v and Yosys (`hw/synth/synth.sh`): the design turns
+- Generic synthesis with sv2v and Yosys (`hw/synth/synth.sh`): the design (measured
+  before the quantum-like unit was added) turns
   into logic with no real latches. With the shared cache cut to 2 sets of 2
   ways it is about 454,000 generic cells: CPU core 308,000 (including its
   instruction cache, data cache and TLB as flip-flops), TPU 56,000, FPU 41,000,

@@ -99,5 +99,10 @@
             reg = <0x0 0x60000000 0x0 0x1000>;
             interrupts = <3>;
         };
+
+        qpu@70000000 {
+            compatible = "wattstone,qpu";
+            reg = <0x0 0x70000000 0x0 0x1000>;
+        };
     };
 };

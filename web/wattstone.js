@@ -304,6 +304,92 @@ class Matrix {
   }
 }
 
+// The quantum-like unit (hw/rtl/quantum): four cores, each keeping the state of
+// four qubits in the same 14-bit fixed point as the chip, so results match bit
+// for bit. Gates and measurements finish at once here.
+const Q_ONE = 16384, Q_R2 = 11585;
+const Q_GATES = [                                     // rows first, [re, im]
+  [[0, 0], [Q_ONE, 0], [Q_ONE, 0], [0, 0]],                             // X
+  [[0, 0], [0, -Q_ONE], [0, Q_ONE], [0, 0]],                            // Y
+  [[Q_ONE, 0], [0, 0], [0, 0], [-Q_ONE, 0]],                            // Z
+  [[Q_R2, 0], [Q_R2, 0], [Q_R2, 0], [-Q_R2, 0]],                        // H
+  [[Q_ONE, 0], [0, 0], [0, 0], [0, Q_ONE]],                             // S
+  [[Q_ONE, 0], [0, 0], [0, 0], [0, -Q_ONE]],                            // S-dagger
+  [[Q_ONE, 0], [0, 0], [0, 0], [Q_R2, Q_R2]],                           // T
+  [[Q_ONE, 0], [0, 0], [0, 0], [Q_R2, -Q_R2]],                          // T-dagger
+];
+const qRound = (v) => Math.max(-32768, Math.min(32767, Math.floor((v + 8192) / 16384)));
+
+class QCore {
+  constructor(seed) {
+    this.re = new Int16Array(16); this.im = new Int16Array(16);
+    this.user = new Int32Array(4);
+    this.random = seed; this.result = 0;
+    this.reset();
+  }
+  reset() { this.re.fill(0); this.im.fill(0); this.re[0] = Q_ONE; this.result = 0; }
+  gate(v) {
+    const op = v & 15, target = v >> 8 & 3, control = v >> 12 & 3, controlled = v >> 14 & 1;
+    const m = op === 8 ? Array.from(this.user, (w) => [w << 16 >> 16, w >> 16]) : Q_GATES[op];
+    if (!m) return;
+    const re = this.re, im = this.im, t = 1 << target;
+    for (let i0 = 0; i0 < 16; i0++) {
+      if (i0 & t || (controlled && !(i0 >> control & 1))) continue;
+      const i1 = i0 | t, ar = re[i0], ai = im[i0], br = re[i1], bi = im[i1];
+      re[i0] = qRound(m[0][0] * ar - m[0][1] * ai + m[1][0] * br - m[1][1] * bi);
+      im[i0] = qRound(m[0][0] * ai + m[0][1] * ar + m[1][0] * bi + m[1][1] * br);
+      re[i1] = qRound(m[2][0] * ar - m[2][1] * ai + m[3][0] * br - m[3][1] * bi);
+      im[i1] = qRound(m[2][0] * ai + m[2][1] * ar + m[3][0] * bi + m[3][1] * br);
+    }
+  }
+  measure() {
+    const p = (i) => Math.floor((this.re[i] * this.re[i] + this.im[i] * this.im[i]) / 16);
+    let total = 0;
+    for (let i = 0; i < 16; i++) total += p(i);
+    let mask = total ? total - 1 : 0;
+    for (let s = 1; s <= 16; s *= 2) mask |= mask >>> s;
+    let draw;
+    do {
+      let r = this.random;
+      r = (r ^ (r << 13)) >>> 0; r = (r ^ (r >>> 17)) >>> 0; r = (r ^ (r << 5)) >>> 0;
+      this.random = r;
+      draw = (r & mask) >>> 0;
+    } while (total && draw >= total);
+    let found = 0;
+    if (total) for (let sum = p(0); draw >= sum; sum += p(found)) found++;
+    this.re.fill(0); this.im.fill(0); this.re[found] = Q_ONE;
+    this.result = found;
+  }
+  read(a) {
+    if ((a & 0xC0) === 0x40) { const i = a >> 2 & 15; return ((this.im[i] << 16) | (this.re[i] & 0xFFFF)) >>> 0; }
+    if (a === 0x10) return this.random >>> 0;
+    if (a === 0x14) return this.result;
+    if ((a & 0xF0) === 0x20) return this.user[a >> 2 & 3] >>> 0;
+    return 0;                                        // STATUS: never busy
+  }
+  write(a, v) {
+    if (a === 0x00) { if (v & 1) this.reset(); }
+    else if (a === 0x04) this.gate(v);
+    else if (a === 0x0C) this.measure();
+    else if (a === 0x10) this.random = v >>> 0 || 1;
+    else if ((a & 0xF3) === 0x20) this.user[a >> 2 & 3] = v;
+  }
+}
+
+class Qpu {
+  constructor() { this.cores = [1, 2, 3, 4].map((seed) => new QCore(seed)); }
+  read(a) { return a < 0x400 ? this.cores[a >> 8].read(a & 0xFF) : 0; }
+  write(a, v) { if (a < 0x400) this.cores[a >> 8].write(a & 0xFF, v); }
+  // For saved states.
+  get state() { return this.cores.map((c) => [Array.from(c.re), Array.from(c.im), Array.from(c.user), c.random, c.result]); }
+  set state(saved) {
+    saved.forEach(([re, im, user, random, result], n) => {
+      const c = this.cores[n];
+      c.re.set(re); c.im.set(im); c.user.set(user); c.random = random; c.result = result;
+    });
+  }
+}
+
 // A writable disk held in memory: an optional image underneath, which is never
 // changed, and the parts that have been written on top of it.
 const CHUNK = 65536;
@@ -577,6 +663,7 @@ class Machine {
     this.gpu = new Gpu(this);
     this.npu = new Matrix(this, false);
     this.tpu = new Matrix(this, true);
+    this.qpu = new Qpu();
     this.disk = new VirtioDisk(this, options.disk || null);     // the CD
     this.hdd = new VirtioDisk(this, options.hdd || null);
     this.keyboard = new VirtioInput(this, false);
@@ -793,6 +880,7 @@ class Machine {
     } else if (pa >= 0x30000000 && pa < 0x31000000) v = this.gpu.read(pa & 0xFFFF);
     else if (pa >= 0x50000000 && pa < 0x51000000) v = this.npu.read(pa & 0xFFFF);
     else if (pa >= 0x60000000 && pa < 0x61000000) v = this.tpu.read(pa & 0xFFFF);
+    else if (pa >= 0x70000000 && pa < 0x71000000) v = this.qpu.read(pa & 0xFFFF);
     else if (pa >= 0x40000000 && pa < 0x40001000) {
       const a = pa & 0xFFF;
       v = a >= 0x100 ? this.disk.read(a & ~3) >> (8 * (a & 3)) : this.disk.read(a);
@@ -818,6 +906,7 @@ class Machine {
     } else if (pa >= 0x30000000 && pa < 0x31000000) this.gpu.write(pa & 0xFFFF, v >>> 0);
     else if (pa >= 0x50000000 && pa < 0x51000000) this.npu.write(pa & 0xFFFF, v >>> 0);
     else if (pa >= 0x60000000 && pa < 0x61000000) this.tpu.write(pa & 0xFFFF, v >>> 0);
+    else if (pa >= 0x70000000 && pa < 0x71000000) this.qpu.write(pa & 0xFFFF, v >>> 0);
     else if (pa >= 0x40000000 && pa < 0x40001000) this.disk.write(pa & 0xFFF, v >>> 0);
     else if (pa >= 0x40001000 && pa < 0x40003000)
       (pa < 0x40002000 ? this.keyboard : this.pointer).write(pa & 0xFFF, v >>> 0);
@@ -1429,7 +1518,7 @@ function wide(f3, aLo, aHi, bLo, bHi) {
   return [Number(r & 0xFFFFFFFFn) | 0, Number(r >> 32n) | 0];
 }
 
-const api = { Machine, Gpu, expand, RAM_BASE, OverlayDisk, CHUNK };
+const api = { Machine, Gpu, Qpu, expand, RAM_BASE, OverlayDisk, CHUNK };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.Wattstone = api;
 })(typeof self !== 'undefined' ? self : this);

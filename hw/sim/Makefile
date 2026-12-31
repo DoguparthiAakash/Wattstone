@@ -6,7 +6,7 @@ FW     = ../../sw/firmware
 CROSS ?= riscv64-unknown-elf-
 VFLAGS = --binary --timing -j 0 -Wno-fatal --unroll-count 256 --unroll-stmts 100000
 
-test: test-dts test-uncore test-gpu test-fpu test-soc test-isa bench
+test: test-dts test-uncore test-gpu test-qpu test-fpu test-soc test-isa bench
 
 # The device tree must compile.
 test-dts:
@@ -26,6 +26,12 @@ test-gpu:
 	node gen_gpu_vectors.js $(GPU_JOBS) > gpu_vectors.txt
 	verilator $(VFLAGS) --top-module tb_gpu --Mdir obj_gpu $(RTL)/gpu/wattstone_gpu.sv tb_gpu.sv
 	./obj_gpu/Vtb_gpu +vectors=gpu_vectors.txt
+
+# The quantum-like unit on its own, compared with the JavaScript model.
+test-qpu:
+	node gen_qpu_vectors.js > qpu_vectors.txt
+	verilator $(VFLAGS) --top-module tb_qpu --Mdir obj_qpu $(RTL)/quantum/wattstone_qcore.sv $(RTL)/quantum/wattstone_qpu.sv tb_qpu.sv
+	./obj_qpu/Vtb_qpu +vectors=qpu_vectors.txt
 
 # The floating-point unit against the JavaScript one, which computes exactly.
 FPU_VECTORS ?= 400000
@@ -112,4 +118,4 @@ test-isa:
 	./run_isa.sh $(RISCV_TESTS) ./obj_isa/Vtb_isa $(CROSS)
 
 clean:
-	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt obj_bench_before obj_bench_after bench bench.md obj_gpu gpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex
+	rm -rf linux obj_linux obj_boot_linux linux.log obj_boot obj_sbi payload.elf payload.bin boot.dtb boot.hex boot.log obj_uncore obj_soc obj_soc_noic obj_isa obj_fpu fpu_vectors.txt obj_bench_before obj_bench_after bench bench.md obj_gpu gpu_vectors.txt obj_qpu qpu_vectors.txt isa wattstone.dtb firmware.elf firmware.bin firmware.hex

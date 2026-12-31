@@ -19,12 +19,14 @@ module wattstone_peripherals (
     output logic        gpu_sel,
     output logic        npu_sel,
     output logic        tpu_sel,
+    output logic        qpu_sel,
     output logic        acc_we,
     output logic [15:0] acc_addr,
     output logic [31:0] acc_wdata,
     input  logic [31:0] gpu_rdata,
     input  logic [31:0] npu_rdata,
     input  logic [31:0] tpu_rdata,
+    input  logic [31:0] qpu_rdata,
     input  logic        gpu_irq,
     input  logic        npu_irq,
     input  logic        tpu_irq,
@@ -51,6 +53,7 @@ module wattstone_peripherals (
     wire is_gpu   = p_addr[31:24] == 8'h30;
     wire is_npu   = p_addr[31:24] == 8'h50;
     wire is_tpu   = p_addr[31:24] == 8'h60;
+    wire is_qpu   = p_addr[31:24] == 8'h70;
     wire is_clint = p_addr[31:16] == 16'h0200;
     wire is_io    = p_addr[31:16] == 16'h0010;
     wire is_uart  = p_addr[31:16] == 16'h1000;
@@ -62,6 +65,7 @@ module wattstone_peripherals (
     assign gpu_sel   = periph && is_gpu;
     assign npu_sel   = periph && is_npu;
     assign tpu_sel   = periph && is_tpu;
+    assign qpu_sel   = periph && is_qpu;
     assign acc_we    = is_wr;
     assign acc_addr  = p_addr[15:0];
     assign acc_wdata = wdata32;
@@ -104,7 +108,7 @@ module wattstone_peripherals (
             p_rdata <= is_clint ? clint_rdata
                      : is_uart ? {8{uart_rdata}}
                      : {2{is_gpu ? gpu_rdata : is_npu ? npu_rdata
-                          : is_tpu ? tpu_rdata : is_plic ? plic_rdata : 32'b0}};
+                          : is_tpu ? tpu_rdata : is_qpu ? qpu_rdata : is_plic ? plic_rdata : 32'b0}};
         end
     end
 endmodule

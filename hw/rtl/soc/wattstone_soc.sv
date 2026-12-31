@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// Wattstone SoC, the top level. It only connects the five sections of the chip:
+// Wattstone SoC, the top level. It only connects the sections of the chip:
 //
 //   +------------------+-----------+------------------+
 //   |   CPU cluster    |    GPU    |  Neural engine   |
@@ -8,7 +8,7 @@
 //   +------------------+-----------+------------------+
 //   |        fabric: shared cache and arbiter         |
 //   +-------------------------------------------------+
-//   |              peripherals and pins               |
+//   |     peripherals and pins, quantum-like unit     |
 //
 // Memory map:
 //   0x0010_0000 test registers (exposed as io_*)
@@ -18,6 +18,7 @@
 //   0x3000_0000 GPU
 //   0x5000_0000 NPU
 //   0x6000_0000 TPU
+//   0x7000_0000 quantum-like unit (four cores, registers only)
 //   0x8000_0000 DRAM (CPU reset address)
 // Interrupt sources: 1 GPU, 2 NPU, 3 TPU, 10 serial port.
 // Fabric ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
@@ -105,9 +106,9 @@ module wattstone_soc #(
     logic [63:0] p_addr, p_wdata, p_rdata;
     logic [7:0]  p_wstrb;
 
-    logic        gpu_sel, npu_sel, tpu_sel, acc_we;
+    logic        gpu_sel, npu_sel, tpu_sel, qpu_sel, acc_we;
     logic [15:0] acc_addr;
-    logic [31:0] acc_wdata, gpu_rdata, npu_rdata, tpu_rdata;
+    logic [31:0] acc_wdata, gpu_rdata, npu_rdata, tpu_rdata, qpu_rdata;
     logic        gpu_irq, npu_irq, tpu_irq;
 
     logic        irq_soft, irq_timer;
@@ -178,11 +179,17 @@ module wattstone_soc #(
         .t_rvalid(s_rvalid[3]), .t_rready
     );
 
+    // ---- Quantum-like unit -------------------------------------------------
+    wattstone_qpu u_qpu (
+        .clk, .rst_n, .sel(qpu_sel), .we(acc_we),
+        .addr(acc_addr), .wdata(acc_wdata), .rdata(qpu_rdata)
+    );
+
     // ---- Peripherals and register bus --------------------------------------
     wattstone_peripherals u_periph (
         .clk, .rst_n, .p_valid, .p_addr, .p_wdata, .p_wstrb, .p_ready, .p_rdata,
-        .gpu_sel, .npu_sel, .tpu_sel, .acc_we, .acc_addr, .acc_wdata,
-        .gpu_rdata, .npu_rdata, .tpu_rdata, .gpu_irq, .npu_irq, .tpu_irq,
+        .gpu_sel, .npu_sel, .tpu_sel, .qpu_sel, .acc_we, .acc_addr, .acc_wdata,
+        .gpu_rdata, .npu_rdata, .tpu_rdata, .qpu_rdata, .gpu_irq, .npu_irq, .tpu_irq,
         .irq_soft, .irq_timer, .irq_ext, .mtime,
         .io_we, .io_addr, .io_wdata, .uart_rx, .uart_tx
     );

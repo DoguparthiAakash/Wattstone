@@ -36,6 +36,7 @@ function save(machine) {
   const devices = {};
   for (const name of DEVICES)
     devices[name] = Object.fromEntries(Object.entries(machine[name]).filter(([k]) => !LINKS.includes(k)));
+  devices.qpu = { state: machine.qpu.state };
   const header = new TextEncoder().encode(JSON.stringify({
     ramSize: machine.ram8.length, pagedTick: machine.pagedTick,
     cdSize: machine.disk.disk ? machine.disk.disk.size : 0,
@@ -65,6 +66,7 @@ async function load(read, create) {
     else machine[name] = header.state[name];
   }
   for (const name of DEVICES) Object.assign(machine[name], header.devices[name]);
+  if (header.devices.qpu) Object.assign(machine.qpu, header.devices.qpu);    // older states have none
   machine.flushCode();
   machine.flushTlb();
   machine.updateContext();

@@ -45,7 +45,7 @@ everything is interpreted and the status line says so.
 Booting a kernel or ISO also gives it a 1024×768 screen (`simple-framebuffer`,
 so Linux needs `CONFIG_DRM_SIMPLEDRM`) and a virtio keyboard and pointer
 (`CONFIG_VIRTIO_INPUT`, `CONFIG_VIRTIO_MMIO`). The model also has F and D
-floating point (`fpu.js`). Floating point is also in the chip (`wattcore_fpu.sv`, checked against
+floating point (`fpu.js`) and the four quantum-like cores. Floating point is also in the chip (`wattcore_fpu.sv`, checked against
 `fpu.js`). The screen, keyboard and pointer are not in the SystemVerilog yet.
 There is no 3D acceleration.
 

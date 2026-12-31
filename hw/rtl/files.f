@@ -7,6 +7,8 @@ gpu/wattstone_gpu_cluster.sv
 neural/wattstone_npu.sv
 neural/wattstone_tpu.sv
 neural/wattstone_neural_engine.sv
+quantum/wattstone_qcore.sv
+quantum/wattstone_qpu.sv
 fabric/wattstone_axi_arbiter.sv
 fabric/system_level_cache.sv
 fabric/wattstone_uncore.sv
