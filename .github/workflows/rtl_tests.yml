@@ -64,6 +64,15 @@ jobs:
           grep -q 'wattstone-init: disk read ok' /tmp/iso.log
           sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
           node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image
+      - name: How fast the JavaScript model boots, by translation threshold
+        run: |
+          for hot in 0 16 128 1024 8192; do
+            for n in 1 2; do
+              echo "threshold $hot"
+              WATTSTONE_HOT=$hot node web/test/boot.js linux hw/sim/linux/Image | grep 'million instructions'
+              WATTSTONE_HOT=$hot node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image | grep 'million instructions'
+            done
+          done
       - name: Kernel and ISO to try in the web page
         uses: actions/upload-artifact@v4
         with:
@@ -109,6 +118,12 @@ jobs:
         run: |
           node web/test/boot.js setup /tmp/uboot-out/u-boot.bin
           node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso
+      - name: How fast the JavaScript model boots by UEFI, by translation threshold
+        run: |
+          for hot in 0 16 128 1024 8192; do
+            echo "threshold $hot"
+            WATTSTONE_HOT=$hot node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso | grep 'million instructions'
+          done
       - name: Firmware and test ISO to try in the web page
         uses: actions/upload-artifact@v4
         with:

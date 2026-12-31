@@ -693,6 +693,7 @@ class Machine {
     this.rewrittenAt = new Float64Array(pages);   // instret at the last one
     this.blockPages = new Array(pages);
     this.blockCount = 0;
+    this.translations = 0; this.discards = 0;   // for measurements
     this.jitDone = 0;
 
     // One TLB per context (user, supervisor, machine) and access type.
@@ -743,6 +744,7 @@ class Machine {
         continue;
       this.codeFlags[page] = 0;
       this.blockPages[page] = undefined;
+      this.discards++;
       // A page that was last rewritten long ago has probably been reused, and
       // is not one that keeps changing.
       if (this.instret - this.rewrittenAt[page] > 2e6) this.rewrites[page] = 0;
@@ -767,6 +769,7 @@ class Machine {
     if (!block) { table[index] = -100000; return null; }
     table[index] = block;
     this.blockCount++;
+    this.translations++;
     if (!this.codeFlags[page]) { this.codeFlags[page] = 1; this.codeLow[page] = start; this.codeHigh[page] = start + block.bytes; }
     else {
       this.codeLow[page] = Math.min(this.codeLow[page], start);

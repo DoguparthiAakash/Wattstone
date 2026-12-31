@@ -64,7 +64,10 @@ async function main() {
     };
     source = { size: fs.fstatSync(fd).size, read };
   }
+  // WATTSTONE_HOT: runs before code is translated; 0 interprets everything.
+  const hot = process.env.WATTSTONE_HOT;
   const m = new Machine({
+    ...(hot === undefined ? {} : hot === '0' ? { jit: false } : { hot: +hot }),
     ramSize: 256 << 20,
     disk: source,
     hdd: mode === 'desktop' ? new OverlayDisk(8 << 20) : null,
@@ -120,7 +123,8 @@ async function main() {
     if (Date.now() - start > (booting ? 10 : 1) * 60000) break;
   }
   const seconds = (Date.now() - start) / 1000;
-  console.log(`\n[${mode}] ${(m.instret / 1e6).toFixed(1)} million instructions in ${seconds.toFixed(1)} s`);
+  console.log(`\n[${mode}] ${(m.instret / 1e6).toFixed(1)} million instructions in ${seconds.toFixed(1)} s` +
+    ` (${m.translations} blocks translated, ${m.discards} pages discarded)`);
   let ok = booting ? text.includes(goal)
     : exit === 0 && text.includes(mode === 'sbi' ? 'payload: all checks passed' : 'interrupts and serial port verified');
   if (desktop && ok && !text.includes('wsai: TPU matrix multiply ok')) { ok = false; console.log('no AI result'); }
