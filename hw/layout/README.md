@@ -48,14 +48,57 @@ floorplan view of the chip.
 | 12 | compute cells (GPU threads, TPU PEs, NPU MACs) |
 | 20 | text labels |
 
+## Standard cells (transistor level)
+
+`make_stdcells.py` goes one level deeper than the floorplan: a
+transistor-level standard-cell library and place-and-routed blocks in
+`wattstone_stdcells.gds`.
+
+- **Layers**: nwell, active, poly, n/p implants, contacts, metal1-3 and
+  vias, with a design-rule set (widths, spacings, cut enclosures, gate
+  poly overhang, well and implant coverage) that the script checks
+  against its own output.
+- **Cells**: INV, NAND2/3, NOR2, AOI21, OAI21, a C2MOS latch stage, tie
+  cells and filler, each described as transistor chains that fold onto
+  one diffusion strip per side (series-parallel folding with repeated
+  terminals, like real standard cells).  The generator places diffusion,
+  gate poly, source/drain contacts and power drops, then routes in
+  metal1 - one track per net; nets that cannot connect planarly (the
+  AOI/OAI outputs) escape over metal2.
+- **SRAM6T**: the memory bitcell, hand-drawn like real memory - two
+  cross-coupled inverters (pull-ups in half-height strips, weaker than
+  the pull-downs as a bitcell wants) and two wordline pass gates.  The
+  QB/Q poly gates run continuously from the NMOS strip to their PMOS
+  gates; the storage nodes cross-couple in metal2 over the cell.
+- **Verification is geometric, not assumed**: an extractor splits
+  diffusion at gate crossings, unions shapes through contacts and vias,
+  recovers the transistor netlist from the layout, and LVS matches it
+  against the schematic (colour refinement for anonymous nets).  Every
+  cell and block passes DRC and LVS:
+  DFF (C2MOS master-slave, 14 transistors), FA (11 NAND2, 44), ADD8
+  (8 FA ripple-carry, 352), XOR2/XNOR2 (AOI21-based), MUX2, and RFWORD8
+  (eight SRAM6T bitcells on a shared wordline - a register-file word,
+  48 transistors) - placed in abutting rows with a metal2/metal3 routing
+  channel above.  The channel router is obstacle-aware: it reads every
+  instance's metal2 back through extraction and Z-jogs verticals around
+  internal escape routes, routing the boxed-in pins first.
+- **SPICE**: `spice/` has LEVEL1 models, netlists for every cell and
+  block, and testbenches (FO4 delay, FA truth table, DFF pattern) for
+  ngspice.
+
+The process is a simplified educational one (~180 nm-flavoured rules, no
+well taps, no corners) - a transistor-level design kit that turns
+schematics into verified layout, not a foundry PDK.
+
 ## Regenerating
 
 ```sh
 python3 hw/layout/make_floorplan.py
+python3 hw/layout/make_stdcells.py
 ```
 
 Pure Python standard library (Pillow is optional and only used to render
-the PNG preview). 1 database unit = 1 nm, coordinates sit on a 16 um
+the PNG preview).1 database unit = 1 nm, coordinates sit on a 16 um
 lattice, and the timestamp is fixed, so the GDS rebuilds byte-identically.
 The generated `.gds` / `.svg` / `.png` are not committed; the release
 pipeline rebuilds the first two.
