@@ -98,7 +98,7 @@ python3 hw/layout/make_stdcells.py
 ```
 
 Pure Python standard library (Pillow is optional and only used to render
-the PNG preview).1 database unit = 1 nm, coordinates sit on a 16 um
+the PNG preview). 1 database unit = 1 nm, coordinates sit on a 16 um
 lattice, and the timestamp is fixed, so the GDS rebuilds byte-identically.
 The generated `.gds` / `.svg` / `.png` are not committed; the release
 pipeline rebuilds the first two.
