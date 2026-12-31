@@ -1,16 +1,30 @@
 `timescale 1ns / 1ps
 
 // Wattcore: Wattstone's own RISC-V core, written from the RISC-V specification.
-// RV64IMAC, Zicsr, Zifencei; machine, supervisor and user modes; Sv39 virtual
-// memory; traps, delegation and interrupts.
-// Multi-cycle (not pipelined). Has a small instruction cache but no data cache,
-// so it needs no coherence with the accelerators.
-// Not implemented: PMP, debug triggers, hardware misaligned access, ASIDs in the
-// TLB, and hardware A/D bit updates (a clear bit page-faults, as Svade allows).
+// RV64IMAC, Zicsr, Zifencei, and the B extension (Zba, Zbb, Zbs); machine,
+// supervisor and user modes; Sv39 virtual memory; traps, delegation and
+// interrupts.
+// Multi-cycle (not pipelined). Has a small instruction cache and a write-through,
+// read-allocate data cache. Because the data cache is write-through, DRAM (and
+// the shared system level cache) always holds the latest data the core wrote,
+// so the accelerators always see fresh input; accelerator writes only make
+// core-side lines stale, so software invalidates the data cache (through the
+// system control block) before reading accelerator output.
+// Hardware handles misaligned loads and stores (each half translated on its
+// own); atomic instructions must be naturally aligned, as the spec requires.
+// Physical memory protection: 16 PMP entries, TOR/NA4/NAPOT matching, grain
+// four bytes, priority by entry number; locked entries bind machine mode too.
+// Not implemented: debug triggers, ASIDs in the TLB, and hardware A/D bit
+// updates (a clear bit page-faults, as Svade allows).
 module wattcore #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter bit ICACHE = 1,        // 4 KB direct-mapped, DRAM only
-    parameter int ICACHE_LINES = 512 // 8-byte lines, power of two
+    parameter int ICACHE_LINES = 512, // 8-byte lines, power of two
+    parameter bit DCACHE = 1,        // 4 KB write-through, DRAM only
+    parameter int DCACHE_LINES = 512, // 8-byte lines, power of two
+    parameter bit HW_MISALIGNED = 1,  // two-step misaligned loads/stores
+    parameter int PMP_ENTRIES = 16,   // CSR list below assumes sixteen
+    parameter bit PMP_STRICT = 1      // deny S/U accesses matching no entry
 )(
     input  logic        clk,
     input  logic        rst_n,
@@ -21,6 +35,7 @@ module wattcore #(
     input  logic        irq_ext,     // machine external
     input  logic        irq_ext_s,   // supervisor external
     input  logic [63:0] mtime,       // read through the time CSR
+    input  logic        dc_inv,      // invalidate the whole data cache
 
     // One outstanding access; valid is held until ready.
     output logic        mem_valid,
@@ -30,7 +45,7 @@ module wattcore #(
     output logic [7:0]  mem_wstrb,   // zero for reads
     input  logic [63:0] mem_rdata    // the aligned 8 bytes around mem_addr
 );
-    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, DIV, AMOW, WALK} state_t;
+    typedef enum logic [2:0] {FETCH, FETCH2, EXEC, MEM, MEM2, DIV, AMOW, WALK} state_t;
     state_t state, ret;            // ret: state to resume after a page walk
     state_t acting;                // the state whose access is being served
     assign acting = (state == WALK) ? ret : state;
@@ -123,6 +138,214 @@ module wattcore #(
             alu_legal = !is_word || f3 == 0;
     end
 
+    // ------------------------------------------ bit manipulation (Zba/Zbb/Zbs)
+    // The B extension.  Encodings are matched exactly; anything else stays
+    // illegal through the rules above.  Register forms key on the full
+    // funct7; immediate forms on funct6 (ir[31:26]) because RV64 shifts
+    // take a six-bit amount in ir[25:20].
+    typedef enum logic [5:0] {
+        BM_NONE, BM_ANDN, BM_ORN, BM_XNOR, BM_MIN, BM_MINU, BM_MAX, BM_MAXU,
+        BM_ROL, BM_ROR, BM_RORI, BM_ZEXTH, BM_SH1ADD, BM_SH2ADD, BM_SH3ADD,
+        BM_CLZ, BM_CTZ, BM_CPOP, BM_SEXTB, BM_SEXTH, BM_ORCB, BM_REV8,
+        BM_CLZW, BM_CTZW, BM_CPOPW, BM_ROLW, BM_RORW, BM_RORIW,
+        BM_BSET, BM_BSETI, BM_BCLR, BM_BCLRI, BM_BINV, BM_BINVI,
+        BM_BEXT, BM_BEXTI,
+        BM_ADDUW, BM_SH1ADDUW, BM_SH2ADDUW, BM_SH3ADDUW, BM_SLLIUW
+    } bm_op_t;
+    bm_op_t bm_op;
+    wire    is_bm = bm_op != BM_NONE;
+    wire [5:0] bm_sh = ir[25:20];      // immediate shift amount
+
+    function automatic logic [63:0] clz64(logic [63:0] v);
+        clz64 = 64;
+        for (int i = 63; i >= 0; i--)
+            if (clz64 == 64 && v[i]) clz64 = 63 - i;
+    endfunction
+    function automatic logic [63:0] ctz64(logic [63:0] v);
+        ctz64 = 64;
+        for (int i = 0; i < 64; i++)
+            if (ctz64 == 64 && v[i]) ctz64 = i;
+    endfunction
+    function automatic logic [31:0] clz32(logic [31:0] v);
+        clz32 = 32;
+        for (int i = 31; i >= 0; i--)
+            if (clz32 == 32 && v[i]) clz32 = 31 - i;
+    endfunction
+    function automatic logic [31:0] ctz32(logic [31:0] v);
+        ctz32 = 32;
+        for (int i = 0; i < 32; i++)
+            if (ctz32 == 32 && v[i]) ctz32 = i;
+    endfunction
+    function automatic logic [63:0] rol64(logic [63:0] v, logic [5:0] s);
+        rol64 = (v << s) | (v >> ((6'd64 - s) & 6'd63));
+    endfunction
+    function automatic logic [63:0] ror64(logic [63:0] v, logic [5:0] s);
+        ror64 = (v >> s) | (v << ((6'd64 - s) & 6'd63));
+    endfunction
+    function automatic logic [31:0] rol32(logic [31:0] v, logic [4:0] s);
+        rol32 = (v << s) | (v >> ((5'd32 - s) & 5'd31));
+    endfunction
+    function automatic logic [31:0] ror32(logic [31:0] v, logic [4:0] s);
+        ror32 = (v >> s) | (v << ((5'd32 - s) & 5'd31));
+    endfunction
+    function automatic logic [63:0] sext32f(logic [31:0] v);
+        sext32f = {{32{v[31]}}, v};
+    endfunction
+
+    always_comb begin
+        bm_op = BM_NONE;
+        if (!is_muldiv) begin
+            case (opcode)
+                7'b0110011:                                    // OP
+                    case (f7)
+                        7'b0100000:
+                            case (f3)
+                                3'b100:   bm_op = BM_XNOR;
+                                3'b110:   bm_op = BM_ORN;
+                                3'b111:   bm_op = BM_ANDN;
+                                default:  ;
+                            endcase
+                        7'b0000101:
+                            case (f3)
+                                3'b100:   bm_op = BM_MIN;
+                                3'b101:   bm_op = BM_MINU;
+                                3'b110:   bm_op = BM_MAX;
+                                3'b111:   bm_op = BM_MAXU;
+                                default:  ;
+                            endcase
+                        7'b0010000:                            // Zba
+                            case (f3)
+                                3'b010:   bm_op = BM_SH1ADD;
+                                3'b100:   bm_op = BM_SH2ADD;
+                                3'b110:   bm_op = BM_SH3ADD;
+                                default:  ;
+                            endcase
+                        7'b0110000:
+                            case (f3)
+                                3'b001:   bm_op = BM_ROL;
+                                3'b101:   bm_op = BM_ROR;
+                                default:  ;
+                            endcase
+                        7'b0010100: if (f3 == 3'b001) bm_op = BM_BSET;   // Zbs
+                        7'b0100100: bm_op = (f3 == 3'b001) ? BM_BCLR
+                                           : (f3 == 3'b101) ? BM_BEXT : BM_NONE;
+                        7'b0110100: if (f3 == 3'b001) bm_op = BM_BINV;
+                        default:  ;
+                    endcase
+                7'b0111011:                                    // OP-32
+                    case (f7)
+                        7'b0000100:
+                            if (f3 == 3'b000)                    bm_op = BM_ADDUW;
+                            else if (f3 == 3'b100 && rs2 == 0)   bm_op = BM_ZEXTH;
+                        7'b0010000:                            // Zba
+                            case (f3)
+                                3'b010:   bm_op = BM_SH1ADDUW;
+                                3'b100:   bm_op = BM_SH2ADDUW;
+                                3'b110:   bm_op = BM_SH3ADDUW;
+                                default:  ;
+                            endcase
+                        7'b0110000:
+                            case (f3)
+                                3'b001:   bm_op = BM_ROLW;
+                                3'b101:   bm_op = BM_RORW;
+                                default:  ;
+                            endcase
+                        default:  ;
+                    endcase
+                7'b0010011:                                    // OP-IMM
+                    if (f3 == 3'b001) begin
+                        if (ir[31:26] == 6'b011000) begin        // Zbb unary
+                            case (rs2)
+                                5'b00000:  bm_op = BM_CLZ;
+                                5'b00001:  bm_op = BM_CTZ;
+                                5'b00010:  bm_op = BM_CPOP;
+                                5'b00100:  bm_op = BM_SEXTB;
+                                5'b00101:  bm_op = BM_SEXTH;
+                                default:   ;
+                            endcase
+                        end else
+                            case (ir[31:26])                     // Zbs
+                                6'b001010: bm_op = BM_BSETI;
+                                6'b010010: bm_op = BM_BCLRI;
+                                6'b011010: bm_op = BM_BINVI;
+                                default:   ;
+                            endcase
+                    end else if (f3 == 3'b101) begin
+                        if (ir[31:26] == 6'b011000)              bm_op = BM_RORI;
+                        else if (ir[31:26] == 6'b010010)         bm_op = BM_BEXTI;
+                        else if (ir[31:20] == 12'h287)           bm_op = BM_ORCB;
+                        else if (ir[31:20] == 12'h6b8)           bm_op = BM_REV8;
+                    end
+                7'b0011011:                                    // OP-IMM-32
+                    if (f3 == 3'b001) begin
+                        if (ir[31:26] == 6'b000010)              bm_op = BM_SLLIUW;
+                        else if (ir[31:26] == 6'b011000) begin
+                            case (rs2)                           // Zbb unary, word
+                                5'b00000:  bm_op = BM_CLZW;
+                                5'b00001:  bm_op = BM_CTZW;
+                                5'b00010:  bm_op = BM_CPOPW;
+                                default:   ;
+                            endcase
+                        end
+                    end else if (f3 == 3'b101 && ir[31:26] == 6'b011000) begin
+                        bm_op = BM_RORIW;
+                    end
+                default:  ;
+            endcase
+        end
+    end
+
+    logic [63:0] bm_res;
+    always_comb begin
+        case (bm_op)
+            BM_ANDN:     bm_res = a & ~b;
+            BM_ORN:      bm_res = a | ~b;
+            BM_XNOR:     bm_res = ~(a ^ b);
+            BM_MIN:      bm_res = $signed(a) <  $signed(b) ? a : b;
+            BM_MINU:     bm_res = a <  b ? a : b;
+            BM_MAX:      bm_res = $signed(a) >= $signed(b) ? a : b;
+            BM_MAXU:     bm_res = a >= b ? a : b;
+            BM_ROL:      bm_res = rol64(a, b[5:0]);
+            BM_ROR:      bm_res = ror64(a, b[5:0]);
+            BM_RORI:     bm_res = ror64(a, bm_sh);
+            BM_ZEXTH:    bm_res = {32'b0, a[15:0]};
+            BM_SH1ADD:   bm_res = (a << 1) + b;
+            BM_SH2ADD:   bm_res = (a << 2) + b;
+            BM_SH3ADD:   bm_res = (a << 3) + b;
+            BM_CLZ:      bm_res = clz64(a);
+            BM_CTZ:      bm_res = ctz64(a);
+            BM_CPOP:     bm_res = 64'($countones(a));
+            BM_SEXTB:    bm_res = {{56{a[7]}},  a[7:0]};
+            BM_SEXTH:    bm_res = {{48{a[15]}}, a[15:0]};
+            BM_ORCB:     bm_res = {{8{|a[63:56]}}, {8{|a[55:48]}},
+                                {8{|a[47:40]}},  {8{|a[39:32]}},
+                                {8{|a[31:24]}},  {8{|a[23:16]}},
+                                {8{|a[15:8]}},   {8{|a[7:0]}}};
+            BM_REV8:     bm_res = {a[7:0], a[15:8], a[23:16], a[31:24],
+                                a[39:32], a[47:40], a[55:48], a[63:56]};
+            BM_CLZW:     bm_res = {{32{1'b0}}, clz32(a[31:0])};
+            BM_CTZW:     bm_res = {{32{1'b0}}, ctz32(a[31:0])};
+            BM_CPOPW:    bm_res = {{32{1'b0}}, 32'($countones(a[31:0]))};
+            BM_ROLW:     bm_res = sext32f(rol32(a[31:0], b[4:0]));
+            BM_RORW:     bm_res = sext32f(ror32(a[31:0], b[4:0]));
+            BM_RORIW:    bm_res = sext32f(ror32(a[31:0], bm_sh[4:0]));
+            BM_BSET:     bm_res = a |  (64'd1 << b[5:0]);
+            BM_BSETI:    bm_res = a |  (64'd1 << bm_sh);
+            BM_BCLR:     bm_res = a & ~(64'd1 << b[5:0]);
+            BM_BCLRI:    bm_res = a & ~(64'd1 << bm_sh);
+            BM_BINV:     bm_res = a ^  (64'd1 << b[5:0]);
+            BM_BINVI:    bm_res = a ^  (64'd1 << bm_sh);
+            BM_BEXT:     bm_res = {63'b0, a[b[5:0]]};
+            BM_BEXTI:    bm_res = {63'b0, a[bm_sh]};
+            BM_ADDUW:    bm_res = {32'b0, a[31:0]} + b;
+            BM_SH1ADDUW: bm_res = ({32'b0, a[31:0]} << 1) + b;
+            BM_SH2ADDUW: bm_res = ({32'b0, a[31:0]} << 2) + b;
+            BM_SH3ADDUW: bm_res = ({32'b0, a[31:0]} << 3) + b;
+            BM_SLLIUW:   bm_res = {32'b0, a[31:0]} << bm_sh;
+            default:     bm_res = alu;
+        endcase
+    end
+
     // -------------------------------------------------------------- multiply
     wire a_signed = f3 == 3'b001 || f3 == 3'b010;
     wire b_signed = f3 == 3'b001;
@@ -179,20 +402,21 @@ module wattcore #(
     wire mem_legal = is_store ? !f3[2] : f3 != 3'b111;
     wire [7:0] size_mask = f3[1:0] == 0 ? 8'h01 : f3[1:0] == 1 ? 8'h03
                          : f3[1:0] == 2 ? 8'h0F : 8'hFF;
-
-    wire [63:0] shifted = mem_rdata >> {ea[2:0], 3'b000};
-    logic [63:0] load_val;
-    always_comb begin
-        case (f3)
-            3'b000:  load_val = {{56{shifted[7]}}, shifted[7:0]};
-            3'b001:  load_val = {{48{shifted[15]}}, shifted[15:0]};
-            3'b010:  load_val = {{32{shifted[31]}}, shifted[31:0]};
-            3'b100:  load_val = {56'b0, shifted[7:0]};
-            3'b101:  load_val = {48'b0, shifted[15:0]};
-            3'b110:  load_val = {32'b0, shifted[31:0]};
-            default: load_val = shifted;
-        endcase
-    end
+    // A misaligned access whose bytes spill into the next 8-byte word takes a
+    // second memory access (state MEM2).  Atomics stay naturally aligned, as
+    // the spec requires, so only plain loads and stores use the two-step path.
+    wire [3:0] nbytes = f3[1:0] == 0 ? 4'd1 : f3[1:0] == 1 ? 4'd2
+                      : f3[1:0] == 2 ? 4'd4 : 4'd8;
+    wire crossing_raw = (is_load || is_store) &&
+                        ({1'b0, ea[2:0]} + nbytes) > 4'd8;
+    wire crossing = crossing_raw && HW_MISALIGNED;
+    wire [3:0] first_bytes = 4'd8 - {1'b0, ea[2:0]};    // bytes from word one
+    wire [63:0] ea2 = {ea[63:3], 3'b000} + 64'd8;       // address of word two
+    wire [7:0]  strb1  = size_mask << ea[2:0];          // store half one
+    wire [7:0]  strb2  = size_mask >> first_bytes;      // store half two
+    wire [63:0] wdata2 = b >> {first_bytes, 3'b000};
+    // The low bytes of a misaligned load that arrived in the first word.
+    logic [63:0] mis_part;
 
     // Reservation for load-reserved / store-conditional.
     logic        res_valid;
@@ -224,10 +448,14 @@ module wattcore #(
     logic [63:0] satp;
 
     wire fetching  = acting == FETCH || acting == FETCH2;
-    wire accessing = fetching || acting == MEM || acting == AMOW;
-    // An instruction that straddles two 8-byte words takes a second fetch.
+    wire data_acc  = acting == MEM || acting == MEM2 || acting == AMOW;
+    wire accessing = fetching || data_acc;
+    // An instruction that straddles two 8-byte words takes a second fetch;
+    // a misaligned access that crosses a word boundary takes a second data
+    // access, and each half is translated on its own.
     wire [63:0] fetch_addr = (acting == FETCH2) ? pc + 64'd2 : pc;
-    wire [63:0] va = fetching ? fetch_addr : ea;
+    wire [63:0] ea_cur = (acting == MEM2) ? ea2 : ea;
+    wire [63:0] va = fetching ? fetch_addr : ea_cur;
     wire need_write = is_store || is_sc || (is_amo && !is_lr);
     wire [63:0] fault_cause = fetching ? 64'd12 : need_write ? 64'd15 : 64'd13;
 
@@ -277,6 +505,77 @@ module wattcore #(
     wire        hit_fault = live && translate && (!canonical || (hit && !perm));
     wire        need_walk = live && translate && canonical && !hit;
 
+    // ------------------------------------------------------ PMP (physical
+    // memory protection).  TOR / NA4 / NAPOT matching, grain four bytes,
+    // priority by entry number (the lowest matching entry wins).  Machine
+    // mode bypasses entries without the lock bit; locked entries bind
+    // every mode.  An access matching no entry is allowed in machine mode
+    // and, when PMP_STRICT, denied in supervisor and user mode.
+    logic [7:0]  pmpcfg  [PMP_ENTRIES];
+    logic [63:0] pmpaddr [PMP_ENTRIES];
+
+    // The lowest-numbered entry whose region contains a, or PMP_ENTRIES
+    // when none does.
+    function automatic logic [4:0] pmp_entry(input logic [67:0] a);
+        logic [4:0]  sel;
+        logic [6:0]  t;                 // trailing ones of pmpaddr
+        logic [63:0] mask;
+        logic [67:0] lo, hi, base, top;
+        sel = 5'(PMP_ENTRIES);
+        // Scan from the highest entry down so the lowest number wins.
+        for (int i = PMP_ENTRIES - 1; i >= 0; i--) begin
+            t = 7'd0;
+            for (int b = 0; b < 64; b++)
+                if (pmpaddr[i][b] && t == b) t = t + 7'd1;
+            // NAPOT keeps everything above the trailing-one run, its
+            // terminating zero bit included; all sixty-four ones covers
+            // the whole address space from zero.
+            mask = (t == 7'd64) ? '0 : ~((64'd1 << t) - 64'd1);
+            lo = 68'd0;
+            if (i != 0) lo = {pmpaddr[i-1], 2'b00};
+            hi   = {pmpaddr[i], 2'b00};
+            base = {pmpaddr[i] & mask, 2'b00};
+            top  = base + (68'd4 << t);
+            case (pmpcfg[i][4:3])
+                2'b01: if (a >= lo && a < hi)         sel = 5'(i);  // TOR
+                2'b10: if (a >= hi && a < hi + 68'd4) sel = 5'(i);  // NA4
+                2'b11: if (a >= base && a < top)      sel = 5'(i);  // NAPOT
+                default: ;                                          // OFF
+            endcase
+        end
+        return sel;
+    endfunction
+
+    // A page-table walk reads the PTE at walk_addr; other accesses use pa.
+    wire [63:0] pa_acc = (state == WALK) ? {8'b0, walk_addr} : pa;
+    wire [67:0] pmp_a  = {4'b0, pa_acc};
+    // The whole access must lie inside one entry: its first and last byte
+    // have to select the same one.  Misaligned data accesses are split at
+    // word boundaries, and each half checked on its own; a fetch checks
+    // the two bytes of a compressed instruction, and the second word of a
+    // straddling instruction is fetched (and checked) again.
+    wire [3:0] pmp_bytes = (state == WALK) ? 4'd8
+                         : fetching        ? 4'd2
+                         : (state == MEM2) ? 4'($countones(strb2))
+                         :                   4'($countones(strb1));
+    wire [4:0] pmp_e0 = pmp_entry(pmp_a);
+    wire [4:0] pmp_e1 = pmp_entry(pmp_a + 68'(pmp_bytes) - 68'd1);
+    // A straddling access fails irrespective of the permission bits.
+    wire       pmp_straddle = (pmp_e0 != pmp_e1);
+    wire       pmp_matched  = !pmp_straddle && (pmp_e0 != 5'(PMP_ENTRIES));
+    wire [7:0] pmp_c = pmpcfg[pmp_e0[3:0]];
+    // A page-table walk is a read; other accesses keep their own type.
+    wire       pmp_w = (state != WALK) && need_write;
+    wire       pmp_x = (state != WALK) && fetching;
+    wire       pmp_ok = pmp_straddle ? 1'b0
+                     : pmp_matched
+                       ? ((!pmp_c[7] && acc_priv == 2'd3) ||
+                          (pmp_x ? pmp_c[2] : pmp_w ? pmp_c[1] : pmp_c[0]))
+                     : (acc_priv == 2'd3 || !PMP_STRICT);
+    // The access passed address translation but PMP denies it.
+    wire       pmp_fault      = live && tx_ok && !pmp_ok;
+    wire       walk_pmp_fault = state == WALK && !pmp_ok;
+
     // Page table walk.
     logic [55:0] walk_addr;
     logic [1:0]  walk_level;
@@ -298,26 +597,73 @@ module wattcore #(
     logic [28-IDX-1:0]       ic_tag   [ICACHE_LINES];
     logic [ICACHE_LINES-1:0] ic_valid;
     wire [IDX-1:0]     ic_idx = pa[3 +: IDX];
-    wire               cacheable = ICACHE && pa[63:31] == 33'd1;
+    wire               dram_region = pa[63:31] == 33'd1;
+    wire               cacheable = ICACHE && dram_region;
     wire [28-IDX-1:0]  pa_tag = pa[30:3+IDX];
-    wire               ic_hit = tx_ok && cacheable && ic_valid[ic_idx] && ic_tag[ic_idx] == pa_tag;
+    wire               ic_hit = tx_ok && pmp_ok && cacheable &&
+                               ic_valid[ic_idx] && ic_tag[ic_idx] == pa_tag;
     wire [63:0]        fetch_word = ic_hit ? ic_data[ic_idx] : mem_rdata;
 
     wire [31:0] window = 32'(fetch_word >> {fetch_addr[2:1], 4'b0000});
     wire        is_short = window[1:0] != 2'b11;
     wire [31:0] expanded;
     wattcore_decompress u_decompress (.c(window[15:0]), .out(expanded));
-    wire        fetch_ok = state != WALK && fetching && tx_ok && (ic_hit || mem_ready);
+    wire        fetch_ok = state != WALK && fetching && tx_ok && pmp_ok &&
+                          (ic_hit || mem_ready);
 
-    wire sc_fail = is_sc && !sc_ok;
-    wire store_now = (state == MEM && (is_store || is_sc)) || state == AMOW;
+    // --------------------------------------------------------------- data cache
+    // Physically indexed and tagged, DRAM only.  Write-through, read-allocate:
+    // stores and atomic write-backs always go to memory and update a present
+    // line, so memory (and the shared system level cache) always holds the
+    // newest data and the accelerators always see fresh input.  Accelerator
+    // writes can only make core lines stale; software invalidates the data
+    // cache through the system control block before reading their output.
+    localparam int DIDX = $clog2(DCACHE_LINES);
+    logic [63:0]             dc_data  [DCACHE_LINES];
+    logic [28-DIDX-1:0]      dc_tag   [DCACHE_LINES];
+    logic [DCACHE_LINES-1:0] dc_valid;
+    wire [DIDX-1:0]    dc_idx = pa[3 +: DIDX];
+    wire [28-DIDX-1:0] dc_pa_tag = pa[30:3+DIDX];
+    wire               dc_hit = dc_valid[dc_idx] && dc_tag[dc_idx] == dc_pa_tag;
+    wire               dc_cacheable = DCACHE && dram_region;
+    // A load completes from the cache this cycle.
+    wire dc_ack = DCACHE && (state == MEM || state == MEM2) &&
+                  !is_store && !is_amo && tx_ok && pmp_ok && dc_cacheable && dc_hit;
+    wire [63:0] data_word = dc_ack ? dc_data[dc_idx] : mem_rdata;
 
+    // Byte extraction for loads, including the two-step misaligned path.
+    wire [63:0] shifted = data_word >> {ea[2:0], 3'b000};
+    wire [63:0] load_raw = (state == MEM2)
+                         ? mis_part | (data_word << {first_bytes, 3'b000})
+                         : shifted;
+    logic [63:0] load_val;
+    always_comb begin
+        case (f3)
+            3'b000:  load_val = {{56{load_raw[7]}}, load_raw[7:0]};
+            3'b001:  load_val = {{48{load_raw[15]}}, load_raw[15:0]};
+            3'b010:  load_val = {{32{load_raw[31]}}, load_raw[31:0]};
+            3'b100:  load_val = {56'b0, load_raw[7:0]};
+            3'b101:  load_val = {48'b0, load_raw[15:0]};
+            3'b110:  load_val = {32'b0, load_raw[31:0]};
+            default: load_val = load_raw;
+        endcase
+    end
     wire [63:0] load_val_amo = f3[0] ? shifted : {{32{shifted[31]}}, shifted[31:0]};
 
-    assign mem_valid = state == WALK || (live && tx_ok && !(fetching && ic_hit));
+    wire sc_fail = is_sc && !sc_ok;
+    wire store_now = (state == MEM && (is_store || is_sc)) ||
+                     (state == MEM2 && is_store) || state == AMOW;
+    // The current memory access finished: over the bus, or out of the caches.
+    wire mem_ack = dc_ack || (mem_valid && mem_ready);
+
+    assign mem_valid = (state == WALK && pmp_ok) ||
+                       (live && tx_ok && pmp_ok &&
+                        !(fetching && ic_hit) && !dc_ack);
     assign mem_addr  = (state == WALK) ? {8'b0, walk_addr} : pa;
-    assign mem_wdata = (state == AMOW ? amo_new : b) << {ea[2:0], 3'b000};
-    assign mem_wstrb = store_now ? size_mask << ea[2:0] : 8'h00;
+    assign mem_wdata = (state == AMOW) ? amo_new << {ea[2:0], 3'b000}
+                    : (state == MEM2)  ? wdata2
+                    : b << {ea[2:0], 3'b000};
+    assign mem_wstrb = store_now ? ((state == MEM2) ? strb2 : strb1) : 8'h00;
 
     // ------------------------------------------------------------------ CSRs
     logic        seip, stip, ssip;
@@ -350,7 +696,7 @@ module wattcore #(
             12'h144: csr_rd = mip & mideleg;
             12'h180: csr_rd = satp;
             12'h300: csr_rd = mstatus;
-            12'h301: csr_rd = 64'h8000_0000_0014_1105;          // RV64IMACSU
+            12'h301: csr_rd = 64'h8000_0000_0014_1107;          // RV64IMACSU + B
             12'h302: csr_rd = medeleg;
             12'h303: csr_rd = mideleg;
             12'h304: csr_rd = mie;
@@ -365,6 +711,29 @@ module wattcore #(
             12'hC01: csr_rd = mtime;
             12'hB02, 12'hC02: csr_rd = minstret;
             12'hF11, 12'hF12, 12'hF13, 12'hF14: csr_rd = 64'b0; // IDs, mhartid
+            // PMP.  RV64 packs eight entries per pmpcfg register; entries
+            // 0-7 in pmpcfg0 and 8-15 in pmpcfg2 (the odd numbers are
+            // RV32-only, so they stay unimplemented).
+            12'h3A0: csr_rd = {pmpcfg[7], pmpcfg[6], pmpcfg[5], pmpcfg[4],
+                               pmpcfg[3], pmpcfg[2], pmpcfg[1], pmpcfg[0]};
+            12'h3A2: csr_rd = {pmpcfg[15], pmpcfg[14], pmpcfg[13], pmpcfg[12],
+                               pmpcfg[11], pmpcfg[10], pmpcfg[9], pmpcfg[8]};
+            12'h3B0: csr_rd = pmpaddr[0];
+            12'h3B1: csr_rd = pmpaddr[1];
+            12'h3B2: csr_rd = pmpaddr[2];
+            12'h3B3: csr_rd = pmpaddr[3];
+            12'h3B4: csr_rd = pmpaddr[4];
+            12'h3B5: csr_rd = pmpaddr[5];
+            12'h3B6: csr_rd = pmpaddr[6];
+            12'h3B7: csr_rd = pmpaddr[7];
+            12'h3B8: csr_rd = pmpaddr[8];
+            12'h3B9: csr_rd = pmpaddr[9];
+            12'h3BA: csr_rd = pmpaddr[10];
+            12'h3BB: csr_rd = pmpaddr[11];
+            12'h3BC: csr_rd = pmpaddr[12];
+            12'h3BD: csr_rd = pmpaddr[13];
+            12'h3BE: csr_rd = pmpaddr[14];
+            12'h3BF: csr_rd = pmpaddr[15];
             default: begin
                 csr_rd     = 64'b0;
                 csr_exists = 1'b0;
@@ -418,6 +787,16 @@ module wattcore #(
         tval  = ir_short ? {48'b0, ir_raw} : {32'b0, ir};
         if (hit_fault || walk_fault) begin
             trap = 1'b1; cause = fault_cause; tval = va;
+        end else if (walk_pmp_fault) begin
+            // A PMP entry denied the page-table read; the access fault
+            // matches the access that triggered the walk.
+            trap  = 1'b1;
+            cause = fetching ? 64'd1 : need_write ? 64'd7 : 64'd5;
+            tval  = va;
+        end else if (pmp_fault) begin
+            trap  = 1'b1;
+            cause = fetching ? 64'd1 : need_write ? 64'd7 : 64'd5;
+            tval  = va;
         end else if (state == EXEC) begin
             if (irq_take) begin
                 trap = 1'b1; cause = {1'b1, 57'b0, irq_num}; tval = 0;
@@ -425,14 +804,18 @@ module wattcore #(
                 trap = 1'b1; cause = 64'd8 + {62'b0, priv}; tval = 0;
             end else if (is_ebreak) begin
                 trap = 1'b1; cause = 64'd3; tval = pc;
-            end else if ((((is_load || is_store) && mem_legal) || (is_amo && amo_legal))
-                         && misaligned) begin
+            end else if ((is_amo || !HW_MISALIGNED) && misaligned &&
+                         ((is_load && mem_legal) || (is_store && mem_legal) ||
+                          (is_amo && amo_legal))) begin
+                // Atomics must be naturally aligned; plain loads and stores
+                // are handled by hardware at any alignment.
                 trap = 1'b1; cause = (is_load || is_lr) ? 64'd4 : 64'd6; tval = ea;
             end else if (!(is_lui || is_auipc || is_jal || is_jalr || is_fence ||
                            (is_branch && branch_legal) ||
                            ((is_load || is_store) && mem_legal) ||
                            (is_amo && amo_legal) ||
-                           (is_alu && alu_legal) || is_mul || is_divrem ||
+                           (is_alu && alu_legal) || is_bm || is_mul ||
+                           is_divrem ||
                            (is_csr && csr_legal) || is_mret || is_sret || is_wfi || is_sfence)) begin
                 trap = 1'b1;
             end
@@ -458,14 +841,20 @@ module wattcore #(
                 wval = is_lui ? imm_u
                      : is_auipc ? pc + imm_u
                      : (is_jal || is_jalr) ? pc_next
+                     : is_bm ? bm_res
                      : is_mul ? mul_res
                      : is_csr ? csr_rd
                      : alu;
             end
-            MEM: if (mem_valid && mem_ready && (!is_amo || is_lr || is_sc)) begin
+            MEM: if (mem_ack && !crossing && (!is_amo || is_lr || is_sc)) begin
                 done = 1'b1;
                 wen  = is_load || is_amo;
                 wval = is_sc ? 64'd0 : load_val;
+            end
+            MEM2: if (mem_ack) begin      // second half of a misaligned access
+                done = 1'b1;
+                wen  = is_load;           // stores write nothing back
+                wval = load_val;
             end
             AMOW: if (mem_valid && mem_ready) begin
                 done = 1'b1;
@@ -507,10 +896,30 @@ module wattcore #(
             {mcounteren, scounteren} <= '0;
             res_valid <= 1'b0;
             ic_valid  <= '0;
+            dc_valid  <= '0;
             tlb_valid <= '0;
             tlb_next  <= '0;
+            for (int i = 0; i < PMP_ENTRIES; i++) begin
+                pmpcfg[i]  <= 8'b0;
+                pmpaddr[i] <= 64'b0;
+            end
         end else begin
             mcycle <= mcycle + 1'b1;
+
+            // ------------------------------------------------------- data cache
+            // Fill a line on a load that went to memory.
+            if (mem_valid && mem_ready && (state == MEM || state == MEM2) &&
+                !is_store && !is_amo && dc_cacheable) begin
+                dc_data[dc_idx]  <= mem_rdata;
+                dc_tag[dc_idx]   <= dc_pa_tag;
+                dc_valid[dc_idx] <= 1'b1;
+            end
+            // Write-through: a completed store, store-conditional or atomic
+            // write-back also updates a line that is present.
+            if (store_now && mem_valid && mem_ready && dc_cacheable && dc_hit)
+                for (int i = 0; i < 8; i++)
+                    if (mem_wstrb[i])
+                        dc_data[dc_idx][8*i +: 8] <= mem_wdata[8*i +: 8];
 
             case (state)
                 FETCH, FETCH2: if (fetch_ok) begin
@@ -552,14 +961,25 @@ module wattcore #(
                     d_rem   <= d_diff[64] ? d_shift[63:0] : d_diff[63:0];
                     d_quot  <= {d_quot[62:0], !d_diff[64]};
                 end
-                MEM: if (mem_valid && mem_ready) begin
-                    if (is_lr) begin
+                MEM: if (mem_ack) begin
+                    if (crossing) begin
+                        // First half of a misaligned load/store: keep the low
+                        // bytes and take the second half from the next word.
+                        if (is_load)
+                            mis_part <= (dc_ack ? dc_data[dc_idx] : mem_rdata)
+                                        >> {ea[2:0], 3'b000};
+                        state <= MEM2;
+                    end else if (is_lr) begin
                         res_valid <= 1'b1;
                         res_addr  <= ea;
                     end else if (is_amo && !is_sc) begin
                         amo_old <= load_val_amo;
                         state   <= AMOW;
                     end
+                end
+                MEM2: if (mem_ack) begin
+                    // Nothing to register: the sequencer completes the
+                    // instruction and load_val merges both halves.
                 end
                 WALK: if (mem_ready && !walk_fault) begin
                     if (pte_leaf) begin
@@ -645,6 +1065,32 @@ module wattcore #(
                         12'h344: {seip, stip, ssip} <= {seip_wd, csr_wd[5], csr_wd[1]};
                         12'hB00: mcycle     <= csr_wd;
                         12'hB02: minstret   <= csr_wd;
+                        // PMP writes.  The WPRI bits of each config byte
+                        // (bits 6:5) read as zero, and an entry with its
+                        // lock bit set ignores writes to both its config
+                        // and its address.
+                        12'h3A0: for (int i = 0; i < 8; i++)
+                            if (!pmpcfg[i][7])
+                                pmpcfg[i] <= csr_wd[8*i +: 8] & 8'h9F;
+                        12'h3A2: for (int i = 8; i < 16; i++)
+                            if (!pmpcfg[i][7])
+                                pmpcfg[i] <= csr_wd[8*(i-8) +: 8] & 8'h9F;
+                        12'h3B0: if (!pmpcfg[0][7])  pmpaddr[0]  <= csr_wd;
+                        12'h3B1: if (!pmpcfg[1][7])  pmpaddr[1]  <= csr_wd;
+                        12'h3B2: if (!pmpcfg[2][7])  pmpaddr[2]  <= csr_wd;
+                        12'h3B3: if (!pmpcfg[3][7])  pmpaddr[3]  <= csr_wd;
+                        12'h3B4: if (!pmpcfg[4][7])  pmpaddr[4]  <= csr_wd;
+                        12'h3B5: if (!pmpcfg[5][7])  pmpaddr[5]  <= csr_wd;
+                        12'h3B6: if (!pmpcfg[6][7])  pmpaddr[6]  <= csr_wd;
+                        12'h3B7: if (!pmpcfg[7][7])  pmpaddr[7]  <= csr_wd;
+                        12'h3B8: if (!pmpcfg[8][7])  pmpaddr[8]  <= csr_wd;
+                        12'h3B9: if (!pmpcfg[9][7])  pmpaddr[9]  <= csr_wd;
+                        12'h3BA: if (!pmpcfg[10][7]) pmpaddr[10] <= csr_wd;
+                        12'h3BB: if (!pmpcfg[11][7]) pmpaddr[11] <= csr_wd;
+                        12'h3BC: if (!pmpcfg[12][7]) pmpaddr[12] <= csr_wd;
+                        12'h3BD: if (!pmpcfg[13][7]) pmpaddr[13] <= csr_wd;
+                        12'h3BE: if (!pmpcfg[14][7]) pmpaddr[14] <= csr_wd;
+                        12'h3BF: if (!pmpcfg[15][7]) pmpaddr[15] <= csr_wd;
                         default: ;
                     endcase
                 end
@@ -673,6 +1119,11 @@ module wattcore #(
                     priv     <= 2'd3;
                 end
             end
+
+            // Software asks for a full data-cache invalidation (system
+            // control block) before reading accelerator output.  Placed
+            // last so it wins over fills in the same cycle.
+            if (dc_inv) dc_valid <= '0;
         end
     end
 endmodule
