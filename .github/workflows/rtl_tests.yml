@@ -50,6 +50,7 @@ jobs:
         timeout-minutes: 25
         run: |
           CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          node web/test/jit.js
           node web/test/boot.js selftest
           node web/test/boot.js sbi
           node web/test/boot.js state

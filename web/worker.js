@@ -1,7 +1,7 @@
 // Runs the chip off the page's main thread.
 // Copyright the Wattstone authors. Apache License 2.0.
 'use strict';
-importScripts('fpu.js', 'wattstone.js', 'boot.js', 'iso.js', 'zip.js', 'snapshot.js', 'dist/blobs.js');
+importScripts('fpu.js', 'jit.js', 'wattstone.js', 'boot.js', 'iso.js', 'zip.js', 'snapshot.js', 'dist/blobs.js');
 
 let machine = null, iso = null, generation = 0, out = [];
 let last = null, ran = 0, running = false;    // last start request, seconds run
@@ -100,7 +100,7 @@ function start() {
     now = performance.now();
     if (now - frameAt > 100) { frame(m); frameAt = now; }
     if (!m.halted && now - report > 500) {
-      postMessage({ type: 'status', instret: m.instret, mips: (m.instret - lastCount) / (now - report) / 1000,
+      postMessage({ type: 'status', translating: m.jit, instret: m.instret, mips: (m.instret - lastCount) / (now - report) / 1000,
                     idle: m.waiting, seconds: ran });
       report = now; lastCount = m.instret;
     }

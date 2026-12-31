@@ -12,7 +12,7 @@ trap 'rm -rf "$stage"' EXIT
 
 rtl=$stage/wattstone-rtl-$version
 git ls-files hw/rtl hw/sim hw/synth/synth.sh hw/pd sw/firmware sw/boot_test sw/bench sw/ai \
-    sw/linux/arch/riscv/boot/dts web/wattstone.js web/fpu.js docs/TESTING.md LICENSE NOTICE |
+    sw/linux/arch/riscv/boot/dts web/wattstone.js web/jit.js web/fpu.js docs/TESTING.md LICENSE NOTICE |
 while read -r f; do
     case $f in *.pyc) continue;; esac
     mkdir -p "$rtl/$(dirname "$f")" && cp "$f" "$rtl/$f"
@@ -22,7 +22,7 @@ cp release/MANUFACTURING.md "$rtl/"
 js=$stage/wattstone-js-$version
 mkdir -p "$js/dist" "$js/test"
 cp web/index.html web/*.js web/README.md LICENSE NOTICE "$js/"
-cp web/test/boot.js web/test/isa.js "$js/test/"
+cp web/test/boot.js web/test/isa.js web/test/jit.js "$js/test/"
 cp web/dist/blobs.js web/dist/firmware.bin web/dist/payload.bin web/dist/opensbi.bin web/dist/OPENSBI-LICENSE.txt "$js/dist/"
 cp release/JS-README.txt "$js/START-HERE.txt"
 

@@ -10,6 +10,8 @@
 'use strict';
 
 const Fpu = typeof module !== 'undefined' && module.exports ? require('./fpu.js') : root.WattstoneFpu;
+const Jit = typeof module !== 'undefined' && module.exports ? require('./jit.js') : root.WattstoneJit;
+const HOT = 16, HOT_AFTER_REWRITES = 2000, MAX_BLOCKS = 60000;
 const RAM_BASE = 0x80000000;
 const TWO32 = 4294967296;
 const TLB_SIZE = 1024, TLB_MASK = TLB_SIZE - 1;
@@ -250,7 +252,7 @@ class Gpu {
             const off = this.base + x - RAM_BASE;
             if (off < 0 || off >= ram.length) { this.error = true; if (op === 7) v = 0; }
             else if (op === 7) v = ram[off];
-            else ram[off] = y;
+            else { ram[off] = y; this.m.written(off, 1); }
           }
           if (v !== undefined && d < 13) r[d] = v;
         }
@@ -298,6 +300,7 @@ class Matrix {
           for (let col = 0; col < 8; col++) out[8 * r + col] += x * s8[b + 64 * t + 8 * k + col];
         }
     for (let i = 0; i < 64; i++) this.m.ram32[(c >> 2) + i] = out[i];
+    this.m.written(c, 256);
   }
 }
 
@@ -403,10 +406,12 @@ class VirtioDisk {
       const data = chain.slice(1, -1), status = chain[chain.length - 1];
       const finish = (code, written) => {
         m.ram8[status.addr] = code;
+        m.written(status.addr, 1);
         const used = off(this.used), at = u16[(used >> 1) + 1];
         const e = (used >> 2) + 1 + 2 * (at % this.num);
         u32[e] = head; u32[e + 1] = written + 1;
         u16[(used >> 1) + 1] = at + 1;
+        m.written(used, 4 + 8 * this.num);
         this.isr |= 1;
         m.updateLines();
       };
@@ -423,6 +428,7 @@ class VirtioDisk {
         let p = 0;
         for (const d of data) {
           m.ram8.set(bytes.subarray(p, Math.min(p + d.len, bytes.length)), d.addr);
+          m.written(d.addr, d.len);
           p += d.len;
         }
         finish(0, total);
@@ -522,11 +528,14 @@ class VirtioInput {
     const head = u16[avail + 2 + (q.last % q.num)];
     q.last = (q.last + 1) & 0xFFFF;
     const d = ((q.desc - RAM_BASE) >> 2) + 4 * head;
-    const written = fill((u32[d] >>> 0) - RAM_BASE);
+    const buffer = (u32[d] >>> 0) - RAM_BASE;
+    const written = fill(buffer);
+    m.written(buffer, written);
     const used = q.used - RAM_BASE, at = u16[(used >> 1) + 1];
     const e = (used >> 2) + 1 + 2 * (at % q.num);
     u32[e] = head; u32[e + 1] = written;
     u16[(used >> 1) + 1] = at + 1;
+    m.written(used, 4 + 8 * q.num);
     this.isr |= 1;
     return true;
   }
@@ -580,6 +589,24 @@ class Machine {
     this.fw = new Int32Array(this.f.buffer);   // the same registers as words
     this.decompressed = new Int32Array(65536);
     this.expanded = new Uint8Array(65536);
+    this.expand = (half) => {
+      if (!this.expanded[half]) { this.decompressed[half] = expand(half); this.expanded[half] = 1; }
+      return this.decompressed[half];
+    };
+
+    // Translated code (jit.js), per physical page. codeFlags marks the pages
+    // that have any, so that a write to one can throw it away.
+    this.jit = options.jit !== false && Jit.available;
+    this.hot = options.hot || HOT;          // runs before a block is translated
+    const pages = Math.ceil(size / 4096);
+    this.codeFlags = new Uint8Array(pages);
+    this.codeLow = new Uint16Array(pages);      // the bytes of the page that
+    this.codeHigh = new Uint16Array(pages);     // translated code came from
+    this.rewrites = new Uint16Array(pages);
+    this.rewrittenAt = new Float64Array(pages);   // instret at the last one
+    this.blockPages = new Array(pages);
+    this.blockCount = 0;
+    this.jitDone = 0;
 
     // One TLB per context (user, supervisor, machine) and access type.
     this.tlbs = [0, 1, 2].map(() => [0, 1, 2].map(() => ({
@@ -604,12 +631,64 @@ class Machine {
     this.instret = 0;
     this.resValid = false; this.resLo = 0; this.resHi = 0;
     this.stop = 0; this.waiting = false; this.halted = false;
+    this.flushCode();
     this.flushTlb();
     this.updateContext();
   }
 
   // -------------------------------------------------------- loading
-  load(bytes, address) { this.ram8.set(bytes, address - RAM_BASE); }
+  load(bytes, address) {
+    this.ram8.set(bytes, address - RAM_BASE);
+    this.written(address - RAM_BASE, bytes.length);
+  }
+
+  // ---------------------------------------------------- translated code
+  flushCode() {
+    this.codeFlags.fill(0); this.rewrites.fill(0); this.blockPages.fill(undefined);
+    this.blockCount = 0;
+  }
+  // RAM was written: throw away the translations of any code that changed.
+  written(offset, length) {
+    if (length <= 0) return;
+    for (let page = offset >>> 12, end = (offset + length - 1) >>> 12; page <= end; page++) {
+      const base = page * 4096;
+      if (!this.codeFlags[page] || offset >= base + this.codeHigh[page] || offset + length <= base + this.codeLow[page])
+        continue;
+      this.codeFlags[page] = 0;
+      this.blockPages[page] = undefined;
+      // A page that was last rewritten long ago has probably been reused, and
+      // is not one that keeps changing.
+      if (this.instret - this.rewrittenAt[page] > 2e6) this.rewrites[page] = 0;
+      this.rewrittenAt[page] = this.instret;
+      if (this.rewrites[page] < 0xFFFF) this.rewrites[page]++;
+      this.stop = 1;               // the block being run may be the one written
+    }
+  }
+  // The block starting at this RAM offset, once it has run often enough.
+  blockAt(offset) {
+    const page = offset >>> 12, start = offset & 0xFFF, index = start >> 1;
+    let table = this.blockPages[page];
+    if (table === undefined) table = this.blockPages[page] = new Array(2048);
+    let entry = table[index];
+    if (typeof entry === 'function') return entry;
+    // A number counts visits; it starts below zero where nothing could be
+    // translated, to try again much later.
+    entry = (entry || 0) + 1;
+    if (entry < (this.rewrites[page] > 8 ? HOT_AFTER_REWRITES : this.hot)) { table[index] = entry; return null; }
+    if (this.blockCount >= MAX_BLOCKS) { this.flushCode(); return null; }
+    const block = Jit.compile(this.ram16, offset, this.expand);
+    if (!block) { table[index] = -100000; return null; }
+    table[index] = block;
+    this.blockCount++;
+    if (!this.codeFlags[page]) { this.codeFlags[page] = 1; this.codeLow[page] = start; this.codeHigh[page] = start + block.bytes; }
+    else {
+      this.codeLow[page] = Math.min(this.codeLow[page], start);
+      this.codeHigh[page] = Math.max(this.codeHigh[page], start + block.bytes);
+    }
+    return block;
+  }
+  wide(f3, aLo, aHi, bLo, bHi) { return wide(f3, aLo, aHi, bLo, bHi); }
+  misaligned(cause, lo, hi) { throw new Trap(cause, lo, hi); }
   setRegister(i, value) {
     this.x[2 * i] = value % TWO32 | 0;
     this.x[2 * i + 1] = Math.floor(value / TWO32) | 0;
@@ -695,6 +774,7 @@ class Machine {
     else if (size === 4) this.ram32[off >> 2] = v;
     else if (size === 2) this.ram16[off >> 1] = v;
     else this.ram8[off] = v;
+    if (off >= 0 && this.codeFlags[off >>> 12]) this.written(off, size);
   }
 
   ioRead(pa, size) {
@@ -934,7 +1014,7 @@ class Machine {
 
   execute(count) {
     const x = this.x, ram8 = this.ram8, ram16 = this.ram16;
-    let done = 0, ins = 0, size = 4, raw = 0;
+    let done = 0, ins = 0, size = 4, raw = 0, entry = this.jit, inBlock = false;
     this.stop = 0;
     try {
       while (done < count) {
@@ -946,6 +1026,18 @@ class Machine {
           this.codeTag = pcLo >>> 12; this.codeHi = pcHi; this.codePage = off - (pcLo & 0xFFF);
         }
         const at = this.codePage + (pcLo & 0xFFF);
+        if (entry) {
+          const block = this.blockAt(at);
+          if (block !== null && block.count <= count - done) {
+            this.jitDone = 0; inBlock = true;
+            const n = block(this, x, pcLo, pcHi, count - done);
+            inBlock = false;
+            done += n; this.instret += n; this.mtime += n * this.tick;
+            if (this.stop) break;
+            continue;
+          }
+          entry = false;
+        }
         const half = ram16[at >> 1];
         if ((half & 3) === 3) {
           size = 4;
@@ -1256,9 +1348,19 @@ class Machine {
         this.pcLo = nextLo; this.pcHi = nextHi;
         done++; this.instret++; this.mtime += this.tick;
         if (this.stop) break;
+        // A block may begin after a jump, a branch or an instruction that
+        // translated code leaves to the interpreter.
+        if (this.jit) {
+          const op = ins & 0x7F;
+          entry = op === 0x63 || op === 0x6F || op === 0x67 || op === 0x73 || op === 0x53 || op === 0x0F ||
+                  op === 0x07 || op === 0x27 || (op & 0x73) === 0x43 || (nextLo & 0xFFF) < 4;
+        }
       }
     } catch (e) {
       if (!(e instanceof Trap)) throw e;
+      if (inBlock) {               // count what the block finished first
+        done += this.jitDone; this.instret += this.jitDone; this.mtime += this.jitDone * this.tick;
+      }
       this.mtime += this.tick; done++;
       this.trap(e.cause, false, e.lo, e.hi);
     }

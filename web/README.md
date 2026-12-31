@@ -29,6 +29,16 @@ The hard disk lives in memory until you download it. There is no network.
     node web/test/boot.js linux <Image>
     node web/test/boot.js iso <file.iso>
     node web/test/isa.js <riscv-tests ELF files>
+    node web/test/jit.js                     # translated code against interpreted
+
+## Speed
+
+Code that runs often is translated into JavaScript (`jit.js`); the rest, and
+anything unusual such as system or floating-point instructions, is interpreted.
+On the small kernels in `sw/bench` under Node this runs 3 to 6 times faster
+than interpreting alone. A whole operating system gains less, because much of
+what it does is not a tight loop. If the page forbids turning text into code,
+everything is interpreted and the status line says so.
 
 ## Screen, keyboard and mouse
 

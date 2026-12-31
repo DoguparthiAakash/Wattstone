@@ -198,7 +198,7 @@ function connect() {
       report(''); state('Starting');
     }
     else if (data.type === 'frame') display.draw(data.width, data.height, data.pixels);
-    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${Math.floor(data.seconds / 60)} min · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS`);
+    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${Math.floor(data.seconds / 60)} min · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS${data.translating ? '' : ' · translator blocked by this page, running slowly'}`);
     else if (data.type === 'paused') state('Paused');
     else if (data.type === 'exit') state(data.code ? `Finished with error code ${data.code}` : 'Finished: all checks passed');
     else if (data.type === 'stopped') { view(false); report('Powered off.'); }

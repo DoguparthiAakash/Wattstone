@@ -65,6 +65,7 @@ async function load(read, create) {
     else machine[name] = header.state[name];
   }
   for (const name of DEVICES) Object.assign(machine[name], header.devices[name]);
+  machine.flushCode();
   machine.flushTlb();
   machine.updateContext();
   return machine;
