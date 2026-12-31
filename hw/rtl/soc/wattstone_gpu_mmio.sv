@@ -5,6 +5,7 @@
 //   0x0004 STATUS  bit0 = done, bit1 = memory error
 //   0x0008 THREADS number of threads in the job
 //   0x000C DATA_BASE shared-memory address of GPU data address 0
+//   0x0018 ACK     write 1 to mask the level interrupt; start unmasks
 //   0x1000 program memory, one 16-bit instruction per word
 // GPU loads and stores go to shared memory through an AXI4 master port.
 module wattstone_gpu_mmio (
@@ -42,6 +43,7 @@ module wattstone_gpu_mmio (
     logic [1:0]  chan;
     logic        mem_error;
     logic        start, soft_reset, done, dcr_we;
+    logic        ack;          // interrupt acknowledged: masks the level line
     logic [7:0]  dcr_data;
 
     logic [0:0]  p_valid, p_ready;
@@ -132,7 +134,9 @@ module wattstone_gpu_mmio (
         end
     end
 
-    assign irq       = done;
+    // The interrupt line stays low once a finished job is acknowledged,
+    // until the next start re-arms it.  STATUS still reports done.
+    assign irq       = done && !ack;
     assign m_araddr  = {req_addr[31:5], 5'b0};
     assign m_awaddr  = {req_addr[31:5], 5'b0};
     assign m_arvalid = (ms == M_AR);
@@ -150,6 +154,7 @@ module wattstone_gpu_mmio (
             dcr_we     <= 1'b0;
             dcr_data   <= '0;
             data_base  <= '0;
+            ack        <= 1'b0;
         end else begin
             dcr_we <= 1'b0;
             if (sel && we && addr == 16'h0000) {soft_reset, start} <= wdata[1:0];
@@ -158,6 +163,9 @@ module wattstone_gpu_mmio (
                 dcr_we   <= 1'b1;
                 dcr_data <= wdata[7:0];
             end
+            // Interrupt acknowledge; starting the next job re-arms the line.
+            if (sel && we && addr == 16'h0018)      ack <= 1'b1;
+            if (sel && we && addr == 16'h0000 && wdata[0]) ack <= 1'b0;
         end
     end
 

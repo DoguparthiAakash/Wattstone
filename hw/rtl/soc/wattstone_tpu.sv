@@ -7,6 +7,7 @@
 //   0x0000 CTRL   write 1 to start
 //   0x0004 STATUS bit0 = done, bit1 = memory error, bit2 = busy
 //   0x0008 A_BASE  0x000C B_BASE  0x0010 C_BASE  0x0014 TILES
+//   0x0018 ACK    write 1 to clear done, dropping the level interrupt
 // Configuration writes are ignored while busy.
 module wattstone_tpu (
     input  logic        clk,
@@ -111,6 +112,10 @@ module wattstone_tpu (
                 if (addr == 16'h0010) c_base <= wdata;
                 if (addr == 16'h0014) tiles  <= (wdata[7:0] == 0) ? 8'd1 : wdata[7:0];
             end
+            // Interrupt acknowledge: clears done so the level line drops.
+            // A job completing in the same cycle wins (the case below
+            // assigns done later), so the flag is never lost.
+            if (sel && we && addr == 16'h0018) done <= 1'b0;
             case (state)
                 IDLE: if (start) begin
                     done   <= 1'b0;
