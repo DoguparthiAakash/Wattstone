@@ -163,33 +163,33 @@ class CellDef:
 
 CELLS = {
     "INV": CellDef("INV", ["A", "OUT"],
-                   [( ["GND", "OUT"], ["A"])],
-                   [( ["VDD", "OUT"], ["A"])], ["A"]),
+                   [("GND", "OUT"], ["A"])],
+                   [("VDD", "OUT"], ["A"])], ["A"]),
     "NAND2": CellDef("NAND2", ["A", "B", "OUT"],
-                     [( ["GND", "X", "OUT"], ["A", "B"])],
-                     [( ["VDD", "OUT", "VDD"], ["A", "B"])], ["A", "B"]),
+                     [("GND", "X", "OUT"], ["A", "B"])],
+                     [("VDD", "OUT", "VDD"], ["A", "B"])], ["A", "B"]),
     "NAND3": CellDef("NAND3", ["A", "B", "C", "OUT"],
-                     [( ["GND", "X", "Y", "OUT"], ["A", "B", "C"])],
-                     [( ["VDD", "OUT", "VDD", "OUT"], ["A", "B", "C"])],
+                     [("GND", "X", "Y", "OUT"], ["A", "B", "C"])],
+                     [("VDD", "OUT", "VDD", "OUT"], ["A", "B", "C"])],
                      ["A", "B", "C"]),
     "NOR2": CellDef("NOR2", ["A", "B", "OUT"],
-                    [( ["GND", "OUT", "GND"], ["A", "B"])],
-                    [( ["VDD", "X", "OUT"], ["A", "B"])], ["A", "B"]),
+                    [("GND", "OUT", "GND"], ["A", "B"])],
+                    [("VDD", "X", "OUT"], ["A", "B"])], ["A", "B"]),
     # AOI21: OUT = ~(A & (B|C)); OAI21: OUT = ~(A | (B&C)).  Both fold to
     # one strip per side -- the parallel devices share the middle terminal.
     "AOI21": CellDef("AOI21", ["A", "B", "C", "OUT"],
-                     [( ["GND", "X", "OUT", "X"], ["A", "B", "C"])],
-                     [( ["VDD", "OUT", "Y", "VDD"], ["A", "B", "C"])],
+                     [("GND", "X", "OUT", "X"], ["A", "B", "C"])],
+                     [("VDD", "OUT", "Y", "VDD"], ["A", "B", "C"])],
                      ["A", "B", "C"]),
     "OAI21": CellDef("OAI21", ["A", "B", "C", "OUT"],
-                     [( ["GND", "OUT", "Y", "GND"], ["A", "B", "C"])],
-                     [( ["VDD", "X", "OUT", "X"], ["A", "B", "C"])],
+                     [("GND", "OUT", "Y", "GND"], ["A", "B", "C"])],
+                     [("VDD", "X", "OUT", "X"], ["A", "B", "C"])],
                      ["A", "B", "C"]),
     # C2MOS latch stage, transparent when CLK is low: PMOS gated by CLK,
     # NMOS by CLKb.  Two of these back to back make an edge-triggered DFF.
     "LATCHC": CellDef("LATCHC", ["D", "CLK", "CLKb", "OUT"],
-                      [( ["GND", "Y", "OUT"], ["D", "CLKb"])],
-                      [( ["VDD", "X", "OUT"], ["D", "CLK"])],
+                      [("GND", "Y", "OUT"], ["D", "CLKb"])],
+                      [("VDD", "X", "OUT"], ["D", "CLK"])],
                       ["D", "CLK", "CLKb"]),
 }
 
@@ -978,7 +978,7 @@ def lvs_compare(expected, extracted, named):
 
     def norm(trs, lab):
         return sorted((t, lab.get(g, "?"),
-                       tuple(sorted((lab.get(a, "?"), lab.get(b, "?"))))
+                       tuple(sorted((lab.get(a, "?"), lab.get(b, "?")))))
                       for (t, g, a, b) in trs)
 
     e, x = norm(exp, elab), norm(ext, xlab)
