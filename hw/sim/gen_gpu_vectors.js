@@ -54,7 +54,7 @@ for (let job = 0; job < Number(process.argv[2] || 300); job++) {
   const prog = kernel();
   const ram = new Uint8Array(256).map(() => rand(256));
   const initial = Array.from(ram);
-  const gpu = new Gpu({ ram8: ram });
+  const gpu = new Gpu({ ram8: ram, written() {} });
   prog.forEach((w, i) => gpu.write(0x1000 + 4 * i, w));
   gpu.write(8, threads);
   gpu.write(12, (RAM_BASE + base) >>> 0);
