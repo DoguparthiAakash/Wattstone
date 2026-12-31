@@ -11,7 +11,7 @@
 
 const Fpu = typeof module !== 'undefined' && module.exports ? require('./fpu.js') : root.WattstoneFpu;
 const Jit = typeof module !== 'undefined' && module.exports ? require('./jit.js') : root.WattstoneJit;
-const HOT = 16, HOT_AFTER_REWRITES = 2000, MAX_BLOCKS = 60000;
+const HOT = 8192, MAX_BLOCKS = 60000;
 const RAM_BASE = 0x80000000;
 const TWO32 = 4294967296;
 const TLB_SIZE = 1024, TLB_MASK = TLB_SIZE - 1;
@@ -763,7 +763,7 @@ class Machine {
     // A number counts visits; it starts below zero where nothing could be
     // translated, to try again much later.
     entry = (entry || 0) + 1;
-    if (entry < (this.rewrites[page] > 8 ? HOT_AFTER_REWRITES : this.hot)) { table[index] = entry; return null; }
+    if (entry < (this.rewrites[page] > 8 ? 8 * this.hot : this.hot)) { table[index] = entry; return null; }
     if (this.blockCount >= MAX_BLOCKS) { this.flushCode(); return null; }
     const block = Jit.compile(this.ram16, offset, this.expand);
     if (!block) { table[index] = -100000; return null; }
