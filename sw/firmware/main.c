@@ -28,6 +28,18 @@
 #define NPU_B       REG(0x5000000Cu)
 #define NPU_C       REG(0x50000010u)
 
+#define QPU(core, r)  REG(0x70000000u + 0x100u * (core) + (r))
+#define QPU_CTRL    0x00
+#define QPU_GATE    0x04
+#define QPU_STATUS  0x08
+#define QPU_MEASURE 0x0C
+#define QPU_RESULT  0x14
+#define QPU_AMP(i)  (0x40 + 4 * (i))
+#define QGATE_X 0
+#define QGATE_H 3
+#define QGATE(op, target)  ((op) | (target) << 8)
+#define QCONTROL(qubit)    (1u << 14 | (qubit) << 12)
+
 #define N 8
 
 #define TPU_CTRL    REG(0x60000000u)
@@ -151,6 +163,38 @@ static int tpu_test(void)
             if (tc[8 * r + c] != want) return 9;
             if (mc[8 * r + c] != npu) return 10;
         }
+    return 0;
+}
+
+static int qpu_wait(unsigned core)
+{
+    unsigned tries = 10000;
+    while (QPU(core, QPU_STATUS) & 1)
+        if (--tries == 0) return 0;
+    return 1;
+}
+
+/* On each of the four cores, entangle all four qubits: H, then a chain of
+   controlled X. Only |0000> and |1111> may remain, and a measurement must
+   give one of the two. */
+static int qpu_test(void)
+{
+    for (unsigned core = 0; core < 4; core++) {
+        QPU(core, QPU_CTRL) = 1;
+        QPU(core, QPU_GATE) = QGATE(QGATE_H, 0);
+        if (!qpu_wait(core)) return 24;
+        for (unsigned q = 1; q < 4; q++) {
+            QPU(core, QPU_GATE) = QGATE(QGATE_X, q) | QCONTROL(q - 1);
+            if (!qpu_wait(core)) return 24;
+        }
+        for (unsigned i = 0; i < 16; i++)
+            if (QPU(core, QPU_AMP(i)) != (i == 0 || i == 15 ? 11585u : 0u)) return 25;
+        QPU(core, QPU_MEASURE) = 1;
+        if (!qpu_wait(core)) return 24;
+        uint32_t found = QPU(core, QPU_RESULT);
+        if (found != 0 && found != 15) return 26;
+        if (QPU(core, QPU_AMP(found)) != 16384u) return 27;
+    }
     return 0;
 }
 
@@ -283,6 +327,8 @@ int main(void)
         buf[N + i] = b;
         buf[2 * N + i] = 0;
     }
+    for (unsigned i = 0; i < N; i++)          /* cache the result area */
+        if (*(volatile __typeof__(buf[0]) *)&buf[2 * N + i] != 0) return 23;
     GPU_BASE = (uint32_t)buf;
     GPU_CTRL = 0;
     GPU_THREADS = N;
@@ -308,6 +354,10 @@ int main(void)
     int err = tpu_test();
     if (err) return err;
     print("Wattstone: TPU results verified\n");
+
+    err = qpu_test();
+    if (err) return err;
+    print("Wattstone: quantum-like cores verified\n");
 
     err = irq_test();
     if (err) return err;

@@ -1,19 +1,34 @@
 `timescale 1ns / 1ps
 
-// Wattstone SoC: Wattstone's own RV64 core (Wattcore) reaches DRAM
-// through the arbiter and system level cache, and drives the GPU over MMIO.
+// Wattstone SoC, the top level. It only connects the sections of the chip:
+//
+//   +------------------+-----------+------------------+
+//   |   CPU cluster    |    GPU    |  Neural engine   |
+//   | Wattcore, caches |           |     NPU, TPU     |
+//   +------------------+-----------+------------------+
+//   |        fabric: shared cache and arbiter         |
+//   +-------------------------------------------------+
+//   |     peripherals and pins, quantum-like unit     |
+//
+// Memory map:
 //   0x0010_0000 test registers (exposed as io_*)
-//   0x0200_0000 timer and software interrupts (wattstone_clint)
-//   0x0C00_0000 interrupt controller (wattstone_plic)
-//   0x1000_0000 serial port (wattstone_uart)
+//   0x0200_0000 timer and software interrupts
+//   0x0C00_0000 interrupt controller
+//   0x1000_0000 serial port
 //   0x3000_0000 GPU
 //   0x5000_0000 NPU
 //   0x6000_0000 TPU
+//   0x7000_0000 quantum-like unit (four cores, registers only)
 //   0x8000_0000 DRAM (CPU reset address)
 // Interrupt sources: 1 GPU, 2 NPU, 3 TPU, 10 serial port.
-// Uncore ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
+// Fabric ports: 0 = CPU, 1 = GPU, 2 = NPU, 3 = TPU.
+//
+// With WATTSTONE_HARD_BLOCKS defined, the CPU cluster is used without
+// parameters, because the layout flow places it as a finished block.
 module wattstone_soc #(
     parameter bit ICACHE = 1,
+    parameter bit DCACHE = 1,
+    parameter bit FASTFETCH = 1,
     parameter SETS = 256,
     parameter WAYS = 4
 )(
@@ -54,6 +69,8 @@ module wattstone_soc #(
     input  logic  ddr_rvalid,
     output logic  ddr_rready
 );
+
+    // Fabric ports
     logic [3:0][3:0] s_awid;
     logic [3:0][31:0] s_awaddr;
     logic [3:0][7:0] s_awlen;
@@ -84,48 +101,58 @@ module wattstone_soc #(
     logic [3:0] s_rvalid;
     logic [3:0] s_rready;
 
-    logic        mem_valid, mem_ready;
-    logic [63:0] mem_addr, mem_wdata, mem_rdata;
-    logic [7:0]  mem_wstrb;
+    // Register bus
+    logic        p_valid, p_ready;
+    logic [63:0] p_addr, p_wdata, p_rdata;
+    logic [7:0]  p_wstrb;
 
-    logic irq_soft, irq_timer, gpu_irq, npu_irq, tpu_irq, uart_irq;
-    logic [1:0] irq_ext;           // PLIC: bit 0 machine, bit 1 supervisor
+    logic        gpu_sel, npu_sel, tpu_sel, qpu_sel, acc_we;
+    logic [15:0] acc_addr;
+    logic [31:0] acc_wdata, gpu_rdata, npu_rdata, tpu_rdata, qpu_rdata;
+    logic        gpu_irq, npu_irq, tpu_irq;
 
+    logic        irq_soft, irq_timer;
+    logic [1:0]  irq_ext;
     logic [63:0] mtime;
 
-    wattcore #(.ICACHE(ICACHE)) u_cpu (
-        .clk, .rst_n, .mtime, .irq_soft, .irq_timer,
-        .irq_ext(irq_ext[0]), .irq_ext_s(irq_ext[1]), .mem_valid, .mem_ready, .mem_addr, .mem_wdata, .mem_wstrb, .mem_rdata
-    );
-
-    // Addresses above 32 bits map nowhere. Registers are 32 bits wide and take
-    // whichever half of the 64-bit bus the address selects.
-    wire [31:0] preg_wdata = mem_addr[2] ? mem_wdata[63:32] : mem_wdata[31:0];
-
-    wire is_dram = mem_addr[31] && mem_addr[63:32] == 0;
-    wire is_gpu  = mem_addr[31:24] == 8'h30;
-    wire is_npu  = mem_addr[31:24] == 8'h50;
-    wire is_tpu  = mem_addr[31:24] == 8'h60;
-    wire is_clint = mem_addr[31:16] == 16'h0200;
-    wire is_io   = mem_addr[31:16] == 16'h0010;
-    wire is_uart = mem_addr[31:16] == 16'h1000;
-    wire is_plic = mem_addr[31:26] == 6'b000011;
-    wire is_wr   = mem_wstrb != 8'b0;
-
-    // One-cycle peripheral accesses.
-    wire          periph = mem_valid && !is_dram && !mem_ready_q;
-    logic         mem_ready_q;
-    logic [31:0]  gpu_rdata;
-    logic [63:0]  periph_rdata_q;
-
-    // GPU memory master, wired to uncore port 1.
+    // CPU memory port
+    logic [31:0]  c_awaddr, c_araddr, c_wstrb;
+    logic [255:0] c_wdata;
+    logic         c_awvalid, c_wvalid, c_bready, c_arvalid, c_rready;
+    // GPU memory port
     logic [31:0]  g_awaddr, g_araddr, g_wstrb;
     logic [255:0] g_wdata;
     logic         g_awvalid, g_wvalid, g_bready, g_arvalid, g_rready;
+    // NPU and TPU memory ports
+    logic [31:0]  n_awaddr, n_araddr, t_awaddr, t_araddr;
+    logic [255:0] n_wdata, t_wdata;
+    logic [7:0]   n_awlen, n_arlen, t_awlen, t_arlen;
+    logic         n_awvalid, n_wvalid, n_wlast, n_bready, n_arvalid, n_rready;
+    logic         t_awvalid, t_wvalid, t_wlast, t_bready, t_arvalid, t_rready;
 
-    wattstone_gpu_mmio u_gpu (
-        .clk(clk), .rst_n(rst_n), .sel(periph && is_gpu), .we(is_wr),
-        .addr(mem_addr[15:0]), .wdata(preg_wdata), .rdata(gpu_rdata), .irq(gpu_irq),
+    // ---- CPU cluster -------------------------------------------------------
+    wattstone_cpu_cluster
+`ifndef WATTSTONE_HARD_BLOCKS
+    #(.ICACHE(ICACHE), .DCACHE(DCACHE), .FASTFETCH(FASTFETCH))
+`endif
+    u_cpu (
+        .clk, .rst_n, .mtime, .irq_soft, .irq_timer,
+        .irq_ext(irq_ext[0]), .irq_ext_s(irq_ext[1]),
+        // The accelerators' writes empty the data cache, from the request to
+        // the response.
+        .dma_write(|s_awvalid[3:1] || |s_bvalid[3:1]),
+        .p_valid, .p_addr, .p_wdata, .p_wstrb, .p_ready, .p_rdata,
+        .m_awaddr(c_awaddr), .m_awvalid(c_awvalid), .m_awready(s_awready[0]),
+        .m_wdata(c_wdata), .m_wstrb(c_wstrb), .m_wvalid(c_wvalid), .m_wready(s_wready[0]),
+        .m_bvalid(s_bvalid[0]), .m_bready(c_bready),
+        .m_araddr(c_araddr), .m_arvalid(c_arvalid), .m_arready(s_arready[0]),
+        .m_rdata(s_rdata[0]), .m_rvalid(s_rvalid[0]), .m_rready(c_rready)
+    );
+
+    // ---- GPU ---------------------------------------------------------------
+    wattstone_gpu_cluster u_gpu (
+        .clk, .rst_n, .sel(gpu_sel), .we(acc_we),
+        .addr(acc_addr), .wdata(acc_wdata), .rdata(gpu_rdata), .irq(gpu_irq),
         .m_awaddr(g_awaddr), .m_awvalid(g_awvalid), .m_awready(s_awready[1]),
         .m_wdata(g_wdata), .m_wstrb(g_wstrb), .m_wvalid(g_wvalid), .m_wready(s_wready[1]),
         .m_bresp(s_bresp[1]), .m_bvalid(s_bvalid[1]), .m_bready(g_bready),
@@ -133,119 +160,61 @@ module wattstone_soc #(
         .m_rdata(s_rdata[1]), .m_rresp(s_rresp[1]), .m_rvalid(s_rvalid[1]), .m_rready(g_rready)
     );
 
-    logic [31:0]  npu_rdata;
-    logic [31:0]  n_awaddr, n_araddr;
-    logic [255:0] n_wdata;
-    logic [7:0]   n_awlen, n_arlen;
-    logic         n_awvalid, n_wvalid, n_wlast, n_bready, n_arvalid, n_rready;
-
-    wattstone_npu u_npu (
-        .clk(clk), .rst_n(rst_n), .sel(periph && is_npu), .we(is_wr),
-        .addr(mem_addr[15:0]), .wdata(preg_wdata), .rdata(npu_rdata), .irq(npu_irq),
-        .m_awaddr(n_awaddr), .m_awlen(n_awlen), .m_awvalid(n_awvalid), .m_awready(s_awready[2]),
-        .m_wdata(n_wdata), .m_wlast(n_wlast), .m_wvalid(n_wvalid), .m_wready(s_wready[2]),
-        .m_bresp(s_bresp[2]), .m_bvalid(s_bvalid[2]), .m_bready(n_bready),
-        .m_araddr(n_araddr), .m_arlen(n_arlen), .m_arvalid(n_arvalid), .m_arready(s_arready[2]),
-        .m_rdata(s_rdata[2]), .m_rresp(s_rresp[2]), .m_rlast(s_rlast[2]),
-        .m_rvalid(s_rvalid[2]), .m_rready(n_rready)
+    // ---- Neural engine -----------------------------------------------------
+    wattstone_neural_engine u_neural (
+        .clk, .rst_n, .we(acc_we), .addr(acc_addr), .wdata(acc_wdata),
+        .npu_sel, .npu_rdata, .npu_irq,
+        .n_awaddr, .n_awlen, .n_awvalid, .n_awready(s_awready[2]),
+        .n_wdata, .n_wlast, .n_wvalid, .n_wready(s_wready[2]),
+        .n_bresp(s_bresp[2]), .n_bvalid(s_bvalid[2]), .n_bready,
+        .n_araddr, .n_arlen, .n_arvalid, .n_arready(s_arready[2]),
+        .n_rdata(s_rdata[2]), .n_rresp(s_rresp[2]), .n_rlast(s_rlast[2]),
+        .n_rvalid(s_rvalid[2]), .n_rready,
+        .tpu_sel, .tpu_rdata, .tpu_irq,
+        .t_awaddr, .t_awlen, .t_awvalid, .t_awready(s_awready[3]),
+        .t_wdata, .t_wlast, .t_wvalid, .t_wready(s_wready[3]),
+        .t_bresp(s_bresp[3]), .t_bvalid(s_bvalid[3]), .t_bready,
+        .t_araddr, .t_arlen, .t_arvalid, .t_arready(s_arready[3]),
+        .t_rdata(s_rdata[3]), .t_rresp(s_rresp[3]), .t_rlast(s_rlast[3]),
+        .t_rvalid(s_rvalid[3]), .t_rready
     );
 
-    logic [31:0]  tpu_rdata;
-    logic [31:0]  t_awaddr, t_araddr;
-    logic [255:0] t_wdata;
-    logic [7:0]   t_awlen, t_arlen;
-    logic         t_awvalid, t_wvalid, t_wlast, t_bready, t_arvalid, t_rready;
-
-    wattstone_tpu u_tpu (
-        .clk(clk), .rst_n(rst_n), .sel(periph && is_tpu), .we(is_wr),
-        .addr(mem_addr[15:0]), .wdata(preg_wdata), .rdata(tpu_rdata), .irq(tpu_irq),
-        .m_awaddr(t_awaddr), .m_awlen(t_awlen), .m_awvalid(t_awvalid), .m_awready(s_awready[3]),
-        .m_wdata(t_wdata), .m_wlast(t_wlast), .m_wvalid(t_wvalid), .m_wready(s_wready[3]),
-        .m_bresp(s_bresp[3]), .m_bvalid(s_bvalid[3]), .m_bready(t_bready),
-        .m_araddr(t_araddr), .m_arlen(t_arlen), .m_arvalid(t_arvalid), .m_arready(s_arready[3]),
-        .m_rdata(s_rdata[3]), .m_rresp(s_rresp[3]), .m_rlast(s_rlast[3]),
-        .m_rvalid(s_rvalid[3]), .m_rready(t_rready)
+    // ---- Quantum-like unit -------------------------------------------------
+    wattstone_qpu u_qpu (
+        .clk, .rst_n, .sel(qpu_sel), .we(acc_we),
+        .addr(acc_addr), .wdata(acc_wdata), .rdata(qpu_rdata)
     );
 
-    logic [63:0] clint_rdata;
-    wattstone_clint u_clint (
-        .clk, .rst_n, .sel(periph && is_clint), .addr(mem_addr[15:0]),
-        .wdata(mem_wdata), .wstrb(mem_wstrb), .rdata(clint_rdata),
-        .irq_soft, .irq_timer,
-        .time_now(mtime)
+    // ---- Peripherals and register bus --------------------------------------
+    wattstone_peripherals u_periph (
+        .clk, .rst_n, .p_valid, .p_addr, .p_wdata, .p_wstrb, .p_ready, .p_rdata,
+        .gpu_sel, .npu_sel, .tpu_sel, .qpu_sel, .acc_we, .acc_addr, .acc_wdata,
+        .gpu_rdata, .npu_rdata, .tpu_rdata, .qpu_rdata, .gpu_irq, .npu_irq, .tpu_irq,
+        .irq_soft, .irq_timer, .irq_ext, .mtime,
+        .io_we, .io_addr, .io_wdata, .uart_rx, .uart_tx
     );
 
-    // Serial port registers are bytes; reads are repeated on every byte lane.
-    logic [7:0] uart_rdata;
-    wattstone_uart u_uart (
-        .clk, .rst_n, .sel(periph && is_uart), .we(is_wr), .addr(mem_addr[2:0]),
-        .wdata(mem_wdata[8*mem_addr[2:0] +: 8]), .rdata(uart_rdata), .irq(uart_irq),
-        .rx(uart_rx), .tx(uart_tx)
-    );
-
-    logic [31:0] plic_rdata;
-    wattstone_plic u_plic (
-        .clk, .rst_n, .sel(periph && is_plic), .we(is_wr), .addr(mem_addr[23:0]),
-        .wdata(preg_wdata), .rdata(plic_rdata),
-        .source({uart_irq, 6'b0, tpu_irq, npu_irq, gpu_irq}), .irq(irq_ext)
-    );
-
-    assign io_we    = periph && is_io && is_wr;
-    assign io_addr  = mem_addr[15:0];
-    assign io_wdata = preg_wdata;
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            mem_ready_q    <= 1'b0;
-            periph_rdata_q <= '0;
-        end else begin
-            mem_ready_q    <= periph;
-            periph_rdata_q <= is_clint ? clint_rdata
-                            : is_uart ? {8{uart_rdata}}
-                            : {2{is_gpu ? gpu_rdata : is_npu ? npu_rdata
-                                 : is_tpu ? tpu_rdata : is_plic ? plic_rdata : 32'b0}};
-        end
-    end
-
-    // 64-bit CPU accesses become single-beat 256-bit AXI transfers.
-    typedef enum logic [1:0] {B_IDLE, B_ADDR, B_DATA, B_RESP} bstate_t;
-    bstate_t bs;
-    wire [1:0] lane = mem_addr[4:3];
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) bs <= B_IDLE;
-        else case (bs)
-            B_IDLE: if (mem_valid && is_dram) bs <= B_ADDR;
-            B_ADDR: if (is_wr ? s_awready[0] : s_arready[0]) bs <= is_wr ? B_DATA : B_RESP;
-            B_DATA: if (s_wready[0]) bs <= B_RESP;
-            B_RESP: if (is_wr ? s_bvalid[0] : s_rvalid[0]) bs <= B_IDLE;
-        endcase
-    end
-
-    wire dram_ready = (bs == B_RESP) && (is_wr ? s_bvalid[0] : s_rvalid[0]);
-    assign mem_ready = mem_ready_q || dram_ready;
-    assign mem_rdata = mem_ready_q ? periph_rdata_q : s_rdata[0][64*lane +: 64];
-
+    // ---- Fabric: arbiter and shared cache ----------------------------------
     always_comb begin
         s_awid = '0; s_awaddr = '0; s_awlen = '0; s_awsize = '0; s_awburst = '0; s_awvalid = '0;
         s_wdata = '0; s_wstrb = '0; s_wlast = '0; s_wvalid = '0; s_bready = '0;
         s_arid = '0; s_araddr = '0; s_arlen = '0; s_arsize = '0; s_arburst = '0; s_arvalid = '0;
         s_rready = '0;
 
-        s_awaddr[0]  = {mem_addr[31:5], 5'b0};
+        s_awaddr[0]  = c_awaddr;
         s_awsize[0]  = 3'd5;
         s_awburst[0] = 2'b01;
-        s_awvalid[0] = (bs == B_ADDR) && is_wr;
-        s_wdata[0]   = {4{mem_wdata}};
-        s_wstrb[0]   = 32'(mem_wstrb) << (8 * lane);
+        s_awvalid[0] = c_awvalid;
+        s_wdata[0]   = c_wdata;
+        s_wstrb[0]   = c_wstrb;
         s_wlast[0]   = 1'b1;
-        s_wvalid[0]  = (bs == B_DATA);
-        s_bready[0]  = (bs == B_RESP) && is_wr;
-        s_araddr[0]  = {mem_addr[31:5], 5'b0};
+        s_wvalid[0]  = c_wvalid;
+        s_bready[0]  = c_bready;
+        s_araddr[0]  = c_araddr;
         s_arsize[0]  = 3'd5;
         s_arburst[0] = 2'b01;
-        s_arvalid[0] = (bs == B_ADDR) && !is_wr;
-        s_rready[0]  = (bs == B_RESP) && !is_wr;
+        s_arvalid[0] = c_arvalid;
+        s_rready[0]  = c_rready;
 
         s_awid[1]    = 4'd1;
         s_awaddr[1]  = g_awaddr;

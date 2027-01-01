@@ -38,7 +38,9 @@ module tb_isa;
     logic  ddr_rready;
 
     // A deliberately tiny cache so code and data are evicted constantly.
-    wattstone_soc #(.SETS(4), .WAYS(2)) dut (
+    parameter bit DCACHE = 1, FASTFETCH = 1;
+    parameter SETS = 4, WAYS = 2;
+    wattstone_soc #(.DCACHE(DCACHE), .FASTFETCH(FASTFETCH), .SETS(SETS), .WAYS(WAYS)) dut (
         .clk(clk), .rst_n(rst_n), .io_we(io_we), .uart_rx(1'b1), .uart_tx(),
         .io_addr(io_addr), .io_wdata(io_wdata), .ddr_awid(ddr_awid), .ddr_awaddr(ddr_awaddr), .ddr_awlen(ddr_awlen), .ddr_awsize(ddr_awsize), .ddr_awburst(ddr_awburst), .ddr_awvalid(ddr_awvalid), .ddr_awready(ddr_awready), .ddr_wdata(ddr_wdata), .ddr_wstrb(ddr_wstrb), .ddr_wlast(ddr_wlast), .ddr_wvalid(ddr_wvalid), .ddr_wready(ddr_wready), .ddr_bid(ddr_bid), .ddr_bresp(ddr_bresp), .ddr_bvalid(ddr_bvalid), .ddr_bready(ddr_bready), .ddr_arid(ddr_arid), .ddr_araddr(ddr_araddr), .ddr_arlen(ddr_arlen), .ddr_arsize(ddr_arsize), .ddr_arburst(ddr_arburst), .ddr_arvalid(ddr_arvalid), .ddr_arready(ddr_arready), .ddr_rid(ddr_rid), .ddr_rdata(ddr_rdata), .ddr_rresp(ddr_rresp), .ddr_rlast(ddr_rlast), .ddr_rvalid(ddr_rvalid), .ddr_rready(ddr_rready));
 
@@ -83,11 +85,12 @@ module tb_isa;
 
     always @(posedge clk) begin
         cycles <= cycles + 1;
-        if (rst_n && dut.mem_valid && dut.mem_ready && dut.mem_wstrb != 0 &&
-            dut.mem_addr == tohost) begin
-            if (dut.mem_wdata[31:0] != 1)
-                $fatal(1, "FAIL: test case %0d", dut.mem_wdata[31:0] >> 1);
+        if (rst_n && dut.u_cpu.mem_valid && dut.u_cpu.mem_ready && dut.u_cpu.mem_wstrb != 0 &&
+            dut.u_cpu.mem_addr == tohost) begin
+            if (dut.u_cpu.mem_wdata[31:0] != 1)
+                $fatal(1, "FAIL: test case %0d", dut.u_cpu.mem_wdata[31:0] >> 1);
             $display("PASS");
+            $display("cycles %0d instructions %0d", cycles, dut.u_cpu.u_core.minstret);
             $finish;
         end
         if (cycles > 20000000) $fatal(1, "TIMEOUT");

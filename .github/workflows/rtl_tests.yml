@@ -2,9 +2,9 @@ name: RTL tests
 
 on:
   push:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', '.github/workflows/rtl_tests.yml']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/bench/**', 'sw/linux_boot/**', 'web/**', '.github/workflows/rtl_tests.yml']
   pull_request:
-    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**']
+    paths: ['hw/rtl/**', 'hw/sim/**', 'sw/firmware/**', 'sw/linux/**', 'sw/boot_test/**', 'sw/bench/**', 'sw/linux_boot/**', 'web/**']
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   simulate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf device-tree-compiler gcc-riscv64-linux-gnu
@@ -23,9 +23,96 @@ jobs:
           git -C /tmp/riscv-tests checkout -q d11abcf43810c3f3abcb3e033d4b7de165cd07e7
           git -C /tmp/riscv-tests submodule update --init env
       - run: make -C hw/sim test RISCV_TESTS=/tmp/riscv-tests
+      - name: Official tests on the JavaScript model
+        run: node web/test/isa.js hw/sim/isa/*.elf
       - name: Fetch OpenSBI (pinned, v1.9)
         run: |
           git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
           git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
       - name: Boot OpenSBI and a supervisor-mode payload
         run: make -C hw/sim test-boot OPENSBI=/tmp/opensbi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y verilator gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu device-tree-compiler flex bison bc genisoimage
+      - name: Fetch OpenSBI v1.9 and Linux v6.18.71 (pinned)
+        run: |
+          git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
+          git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
+          git clone -q --depth 1 --branch v6.18.71 https://github.com/gregkh/linux /tmp/linux
+          test "$(git -C /tmp/linux rev-parse HEAD)" = 68322516d3972657bbf338e17fd1dcad276aa2ad
+      - name: Boot Linux
+        run: make -C hw/sim test-linux OPENSBI=/tmp/opensbi LINUX=/tmp/linux
+      - name: Run the JavaScript model (self-test, firmware, Linux, Linux from an ISO)
+        timeout-minutes: 25
+        run: |
+          CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          node web/test/jit.js
+          node web/test/boot.js selftest
+          node web/test/boot.js sbi
+          node web/test/boot.js state
+          (cd sw/ai && python3 test_wsai.py)
+          node web/test/boot.js linux hw/sim/linux/Image
+          mkdir -p /tmp/cd/boot/grub
+          cp hw/sim/linux/Image /tmp/cd/boot/vmlinux
+          printf 'menuentry test {\n  linux /boot/vmlinux\n}\n' > /tmp/cd/boot/grub/grub.cfg
+          genisoimage -quiet -R -J -o /tmp/test.iso /tmp/cd
+          node web/test/boot.js iso /tmp/test.iso | tee /tmp/iso.log
+          grep -q 'wattstone-init: disk read ok' /tmp/iso.log
+          sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
+          node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image
+      - name: Kernel and ISO to try in the web page
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattstone-linux-demo
+          path: |
+            hw/sim/linux/Image
+            /tmp/test.iso
+            /tmp/desktop/arch/riscv/boot/Image
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-boot-log
+          path: hw/sim/linux.log
+          if-no-files-found: ignore
+
+  uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf gcc-riscv64-linux-gnu flex bison bc libssl-dev libgnutls28-dev uuid-dev genisoimage dosfstools mtools
+      - name: Fetch OpenSBI v1.9, U-Boot v2026.10 and Linux v6.18.71 (pinned)
+        run: |
+          git clone -q https://github.com/riscv-software-src/opensbi /tmp/opensbi
+          git -C /tmp/opensbi checkout -q cbf9f6734dd85a982c63e3cb5db7ffe09da839ca
+          git clone -q --depth 1 --branch v2026.10 https://github.com/u-boot/u-boot /tmp/u-boot
+          test "$(git -C /tmp/u-boot rev-parse HEAD)" = 5508406582f6f7120dce0c4b3059819a41788db2
+          git clone -q --depth 1 --branch v6.18.71 https://github.com/gregkh/linux /tmp/linux
+          test "$(git -C /tmp/linux rev-parse HEAD)" = 68322516d3972657bbf338e17fd1dcad276aa2ad
+      - name: Build the firmware and a UEFI-bootable test ISO
+        run: |
+          sw/firmware/uboot/build.sh /tmp/u-boot /tmp/uboot-out
+          CROSS_COMPILE=riscv64-linux-gnu- web/build.sh /tmp/opensbi > /dev/null
+          sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
+          mkdir -p /tmp/cd
+          truncate -s 24M /tmp/cd/efiboot.img
+          mkfs.vfat /tmp/cd/efiboot.img
+          mmd -i /tmp/cd/efiboot.img ::/EFI ::/EFI/BOOT
+          mcopy -i /tmp/cd/efiboot.img /tmp/desktop/arch/riscv/boot/Image ::/EFI/BOOT/BOOTRISCV64.EFI
+          genisoimage -quiet -R -J -eltorito-alt-boot -e efiboot.img -no-emul-boot -o /tmp/uefi.iso /tmp/cd
+      - name: UEFI boot and setup menu on the JavaScript model
+        timeout-minutes: 15
+        run: |
+          node web/test/boot.js setup /tmp/uboot-out/u-boot.bin
+          node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso
+      - name: Firmware and test ISO to try in the web page
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattstone-uefi
+          path: |
+            /tmp/uboot-out/u-boot.bin
+            /tmp/uefi.iso

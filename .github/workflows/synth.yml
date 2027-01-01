@@ -1,0 +1,31 @@
+name: Synthesis
+
+on:
+  push:
+    paths: ['hw/rtl/**', 'hw/synth/**', '.github/workflows/synth.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y yosys
+      - name: Fetch sv2v (pinned)
+        run: |
+          curl -sSLf -o /tmp/sv2v.zip https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+          echo '552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8  /tmp/sv2v.zip' | sha256sum -c
+          unzip -q /tmp/sv2v.zip -d /tmp
+      - name: Synthesise the SoC
+        run: SV2V=/tmp/sv2v-Linux/sv2v hw/synth/synth.sh /tmp/synth
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattstone-synth
+          path: |
+            /tmp/synth/stat.txt
+            /tmp/synth/synth.log

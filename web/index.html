@@ -1,0 +1,317 @@
+<meta charset="utf-8">
+<title>Wattstone simulator</title>
+<meta name="claude:search" content="Browser simulator of the Wattstone RISC-V chip with GPU, NPU, TPU and quantum-like cores. Load a Linux kernel or ISO image and use it with a screen, keyboard and mouse, or a serial console. An emulator or virtual machine for testing.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<style>
+/* One column: header, controls, the graphical screen, then the serial console. */
+:root {
+  --bg: #eef1f0; --panel: #ffffff; --fg: #17201e; --muted: #5a6764; --line: #cbd4d1;
+  --accent: #0b6e66; --on-accent: #ffffff; --bad: #a33a1f;
+  --screen: #101817; --screen-fg: #cfe8e0;
+  --sans: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0c1211; --panel: #141d1b; --fg: #e3ece9; --muted: #93a39f; --line: #2a3835;
+  --accent: #4fc7b8; --on-accent: #06201d; --bad: #f08a6c; --screen: #070b0a; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0c1211; --panel: #141d1b; --fg: #e3ece9; --muted: #93a39f; --line: #2a3835;
+  --accent: #4fc7b8; --on-accent: #06201d; --bad: #f08a6c; --screen: #070b0a; color-scheme: dark }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 60rem; margin: 0 auto; padding-block: 24px; display: flex; flex-direction: column; gap: 16px; }
+h1 { margin: 0; font-size: 1.5rem; }
+p { margin: 0; max-width: 68ch; }
+.muted { color: var(--muted); }
+.map { font: 12px var(--mono); color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); min-width: 0; }
+label.grow { flex: 1 1 16rem; }
+input, select, button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px; max-width: 100%; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#screen { margin: 0; height: 26rem; overflow: auto; background: var(--screen); color: var(--screen-fg); font: 12.5px/1.45 var(--mono); padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#screen:focus .cursor { background: var(--screen-fg); color: var(--screen); }
+#display { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; cursor: crosshair; touch-action: none; }
+#displayBox { display: flex; flex-direction: column; gap: 6px; }
+#displayBox[hidden] { display: none; }
+#displayBox:fullscreen { justify-content: center; align-items: center; background: #000; padding: 8px; }
+#displayBox:fullscreen #display { width: min(100%, 130vh); }
+label.check { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.cursor { outline: 1px solid var(--screen-fg); }
+#status { font: 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+#report.bad { color: var(--bad); }
+h2 { margin: 0; font-size: 1rem; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bar button { padding: 4px 10px; font-size: 13px; }
+[hidden] { display: none !important; }
+details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+details[open] summary { margin-bottom: 10px; }
+</style>
+<main>
+  <header>
+    <h1>Wattstone simulator</h1>
+    <p class="muted">A virtual machine with a Wattstone RISC-V processor, running in your browser. Your files stay on your device.</p>
+    <p class="map"><span>RV64GC, Sv39</span><span>GPU 0x30000000</span><span>NPU 0x50000000</span><span>TPU 0x60000000</span><span>4 quantum-like cores 0x70000000</span><span>UART 0x10000000</span><span>DRAM 0x80000000</span></p>
+  </header>
+
+  <p id="report" class="muted" role="status">Choose what to start, then press a start button. It runs 64-bit RISC-V software; x86 (PC) images do not run on this chip.</p>
+
+  <section id="setupView" aria-labelledby="setupTitle">
+    <h2 id="setupTitle">Set up the machine</h2>
+    <div class="row">
+      <label class="grow">CD image (.iso) or Linux kernel<input type="file" id="file"></label>
+      <label id="initrdBox" hidden class="grow">Initial RAM disk (optional)<input type="file" id="initrd"></label>
+    </div>
+    <div class="row">
+      <label class="grow">Hard disk image, optional (raw, or saved here)<input type="file" id="hddFile"></label>
+      <label>Hard disk size<select id="hddSize"><option value="0">No new disk</option><option value="4">4 GB</option><option value="16" selected>16 GB</option><option value="32">32 GB</option></select></label>
+      <label>Memory<select id="ram"><option value="256">256 MB</option><option value="512" selected>512 MB</option><option value="1024">1 GB</option><option value="1536">1.5 GB</option></select></label>
+    </div>
+    <div class="row">
+      <label class="grow">UEFI firmware (u-boot.bin), needed to start from the disk<input type="file" id="firmware"></label>
+      <label class="check"><input type="checkbox" id="setup"> Open firmware setup</label>
+    </div>
+    <p id="remembered" class="muted" hidden></p>
+    <p class="muted">To install Rocky Linux or a similar distribution, use <b>Start with UEFI firmware</b>. Started directly from the CD's kernel, its installer stops at the storage step.</p>
+    <div class="row" id="options" hidden>
+      <label id="entryBox" class="grow">Kernel on the CD<select id="entry"></select></label>
+      <label class="grow">Kernel command line<input id="cmdline" value="console=ttyS0,115200 earlycon" spellcheck="false"></label>
+    </div>
+    <div class="row">
+      <button class="primary" id="boot" hidden>Start the kernel</button>
+      <button id="uefi" disabled>Start with UEFI firmware</button>
+    </div>
+    <details>
+      <summary>Resume a saved machine, or test the chip</summary>
+      <div class="row">
+        <label class="grow">Saved state (choose the CD and disk image above first, if it used them)<input type="file" id="stateFile"></label>
+        <button id="restore" disabled>Restore</button>
+      </div>
+      <div class="row">
+        <button id="selftest">Run chip self-test</button>
+        <button id="sbi">Boot firmware test</button>
+      </div>
+    </details>
+  </section>
+
+  <section id="machineView" aria-label="The machine" hidden>
+    <div class="bar">
+      <button id="pause">Pause</button>
+      <button id="reset">Reset</button>
+      <button id="cad">Ctrl+Alt+Del</button>
+      <button id="full">Full screen</button>
+      <button id="shot">Screenshot</button>
+      <button id="saveState">Save state</button>
+      <button id="saveDisk">Download hard disk</button>
+      <button id="stop">Power off</button>
+    </div>
+    <span id="status">Powered off</span>
+    <div id="displayBox" hidden>
+      <canvas id="display" width="1024" height="768" tabindex="0" aria-label="Screen of the machine. Click to use keyboard and mouse."></canvas>
+      <span class="muted">Click the screen to type and point. The browser keeps a few shortcuts for itself.</span>
+    </div>
+    <pre id="screen" tabindex="0" aria-label="Serial console. Click and type."></pre>
+    <form class="row" id="send">
+      <label class="grow">Send a line to the serial console<input id="line" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <button>Send</button>
+    </form>
+  </section>
+
+  <p class="muted">This is an instruction-level model, not the hardware itself. The screen, keyboard, mouse, CD and hard disk exist only here, not yet in the chip. A full distribution takes an hour or more to start, so save the state once it has. There is no network or 3D acceleration. Includes OpenSBI (BSD-2-Clause). The optional UEFI firmware is U-Boot (GPL-2.0).</p>
+</main>
+<script src="term.js"></script>
+<script src="screen.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+let worker = null, found = null, firmware = null, paused = false, restoring = false;
+const encoder = new TextEncoder();
+const send = (text) => worker && worker.postMessage({ type: 'input', bytes: encoder.encode(text) });
+const term = new Terminal($('screen'), send);
+const display = WattstoneScreen.attachScreen($('display'), (message) => worker && worker.postMessage(message));
+$('full').disabled = !document.fullscreenEnabled;
+$('full').onclick = () => $('displayBox').requestFullscreen().then(() => $('display').focus(), () => { $('full').disabled = true; });
+
+function report(text, bad) { $('report').textContent = text; $('report').className = bad ? 'bad' : 'muted'; }
+function state(text) { $('status').textContent = text; }
+function view(machine) { $('setupView').hidden = machine; $('machineView').hidden = !machine; }
+
+// ------------------------------------------------------------- saving files
+const downloads = window.claude ? window.claude.use('downloads') : Promise.resolve(null);
+async function offer(filename, data) {
+  const granted = await downloads;
+  if (granted) {
+    try { await granted.save({ filename, data }); report(`${filename} saved.`); }
+    catch (e) { report(e.code === 'declined' ? 'Not saved.' : `Could not save ${filename}: ${e.message}`, e.code !== 'declined'); }
+  } else if (!window.claude) {                       // the page served on its own
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(data); link.download = filename;
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  } else report('This view cannot save files. Open the page in a desktop browser.', true);
+}
+
+// ------------------------------------------------------- remembered firmware
+function store(mode, use) {
+  return new Promise((resolve) => {
+    try {
+      const open = indexedDB.open('wattstone', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('files');
+      open.onerror = () => resolve(null);
+      open.onsuccess = () => {
+        const request = use(open.result.transaction('files', mode).objectStore('files'));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      };
+    } catch (e) { resolve(null); }
+  });
+}
+function haveFirmware(file, remembered) {
+  firmware = file;
+  $('uefi').disabled = !file;
+  $('remembered').hidden = !(file && remembered);
+  if (remembered) $('remembered').textContent = `Using the firmware you chose before: ${file.name}.`;
+}
+store('readonly', (s) => s.get('firmware')).then((file) => { if (file && !firmware) haveFirmware(file, true); });
+$('firmware').onchange = () => {
+  const file = $('firmware').files[0];
+  if (!file) return;
+  haveFirmware(file, false);
+  store('readwrite', (s) => s.put(file, 'firmware'));
+};
+
+// ------------------------------------------------------------------ worker
+function connect() {
+  if (worker) worker.terminate();
+  worker = new Worker('worker.js');
+  worker.onerror = (e) => { report(`The simulator could not start: ${e.message || 'worker failed'}`, true); view(false); };
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'out') term.write(data.bytes);
+    else if (data.type === 'running') {
+      view(true); restoring = false; paused = false; $('pause').textContent = 'Pause';
+      $('displayBox').hidden = !data.screen; $('saveDisk').disabled = !data.hdd;
+      $('cad').disabled = !data.screen; $('shot').disabled = !data.screen;
+      report(''); state('Starting');
+    }
+    else if (data.type === 'frame') display.draw(data.width, data.height, data.pixels);
+    else if (data.type === 'status') state(`${data.idle ? 'Idle' : 'Running'} · ${Math.floor(data.seconds / 60)} min · ${(data.instret / 1e6).toFixed(1)} million instructions · ${data.mips.toFixed(0)} MIPS${data.translating ? '' : ' · translator blocked by this page, running slowly'}`);
+    else if (data.type === 'paused') state('Paused');
+    else if (data.type === 'exit') state(data.code ? `Finished with error code ${data.code}` : 'Finished: all checks passed');
+    else if (data.type === 'stopped') { view(false); report('Powered off.'); }
+    else if (data.type === 'file') offer(data.filename, data.data);
+    else if (data.type === 'error') { report(data.message, true); if (restoring) { restoring = false; view(false); } }
+    else if (data.type === 'inspected') inspected(data.result);
+  };
+}
+
+function inspected(result) {
+  found = null;
+  $('options').hidden = true; $('initrdBox').hidden = true; $('boot').hidden = true;
+  if (result.type === 'iso') {
+    const usable = result.kernels.map((k, i) => ({ ...k, i })).filter((k) => k.arch === 'riscv64');
+    const arches = result.arches.join(', ') || 'unknown';
+    if (!usable.length) {
+      const other = result.arches.length && !result.arches.includes('riscv64');
+      report(other
+        ? `This CD image is for ${arches}. Wattstone is a RISC-V chip and cannot run it. Look for a "riscv64" download.`
+        : `No RISC-V kernel found on this CD image (${result.files} files, architecture: ${arches}).`, true);
+      return;
+    }
+    found = result;
+    $('entry').replaceChildren(...usable.map((k) => new Option(`${k.path}${k.initrd ? ' with ' + k.initrd : ''}`, k.i)));
+    $('entry').onchange = () => { $('cmdline').value = `console=ttyS0,115200 earlycon ${result.kernels[$('entry').value].cmdline}`.trim(); };
+    $('entry').onchange();
+    $('entryBox').hidden = false; $('options').hidden = false; $('boot').hidden = false;
+    // An installer needs far more memory than a small system.
+    const big = $('file').files[0].size > 500e6;
+    if (big) $('ram').value = '1536';
+    report(`RISC-V CD image with ${result.files} files.${big ? ' Memory is set to 1.5 GB.' : ''}`);
+  } else if (result.kind === 'kernel' && result.arch === 'riscv64' || ['zstd', 'xz'].includes(result.kind)) {
+    if (result.kind !== 'kernel') return report(`This file is ${result.kind}-compressed. Unpack it, then choose the plain kernel Image.`, true);
+    $('cmdline').value = 'console=ttyS0,115200 earlycon';
+    $('options').hidden = false; $('entryBox').hidden = true; $('initrdBox').hidden = false; $('boot').hidden = false;
+    report('RISC-V kernel. Add an initial RAM disk if it has none built in.');
+  } else {
+    report(result.arch
+      ? `This file is for ${result.arch}. Wattstone needs 64-bit RISC-V.`
+      : 'This is not a CD image or a RISC-V kernel.', true);
+  }
+}
+
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  connect();
+  report('Reading the file…');
+  worker.postMessage({ type: 'inspect', file });
+};
+
+// What the form asks for, apart from the way of starting.
+function machineSetup() {
+  return { ram: +$('ram').value, cmdline: $('cmdline').value,
+    hddFile: $('hddFile').files[0] || null, hddSize: +$('hddSize').value };
+}
+function begin(message) {
+  term.clear(); report('Loading…');
+  view(true); $('displayBox').hidden = true; state('Loading');
+  worker.postMessage(message);
+  $('screen').focus({ preventScroll: true });
+  restoring = true;                        // until it runs, an error returns to the form
+}
+$('boot').onclick = () => {
+  const file = $('file').files[0];
+  const common = { type: 'boot', ...machineSetup() };
+  // Booting a CD keeps the worker, which already holds its file list.
+  if (found) begin({ ...common, mode: 'iso', cd: file, index: +$('entry').value });
+  else { connect(); begin({ ...common, mode: 'kernel', kernel: file, initrd: $('initrd').files[0] || null }); }
+};
+$('uefi').onclick = () => {
+  const file = $('file').files[0];
+  connect();
+  found = null; $('options').hidden = true; $('boot').hidden = true;
+  begin({ type: 'boot', mode: 'uefi', ...machineSetup(), cd: file || null, firmware, setup: $('setup').checked });
+};
+for (const mode of ['selftest', 'sbi'])
+  $(mode).onclick = () => { connect(); found = null; $('options').hidden = true; $('boot').hidden = true; $('file').value = ''; begin({ type: 'boot', mode }); };
+$('stateFile').onchange = () => { $('restore').disabled = !$('stateFile').files[0]; };
+$('restore').onclick = () => {
+  connect();
+  begin({ type: 'restore', state: $('stateFile').files[0], cd: $('file').files[0] || null, hddFile: $('hddFile').files[0] || null });
+};
+
+// ------------------------------------------------------------- control bar
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Run' : 'Pause';
+  worker.postMessage({ type: paused ? 'pause' : 'resume' });
+};
+$('reset').onclick = () => { term.clear(); worker.postMessage({ type: 'reset' }); };
+$('cad').onclick = () => worker.postMessage({ type: 'cad' });
+$('shot').onclick = () => $('display').toBlob((blob) => blob && offer('wattstone-screen.png', blob));
+$('saveState').onclick = () => { report('Saving the machine. This can take a minute or two…'); worker.postMessage({ type: 'save', what: 'state' }); };
+$('saveDisk').onclick = () => { report('Packing the hard disk…'); worker.postMessage({ type: 'save', what: 'disk' }); };
+// Powering off loses anything not saved, so it takes a second press.
+let armed = 0;
+const disarm = () => { clearTimeout(armed); armed = 0; $('stop').textContent = 'Power off'; };
+$('stop').onclick = () => {
+  if (!armed) { $('stop').textContent = 'Press again to power off'; armed = setTimeout(disarm, 4000); return; }
+  disarm(); connect(); view(false); report('Powered off.');
+};
+$('send').onsubmit = (e) => { e.preventDefault(); send($('line').value + '\r'); $('line').value = ''; };
+
+const keys = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
+$('screen').addEventListener('keydown', (e) => {
+  if (e.metaKey || e.altKey || (e.key === 'Tab' && e.shiftKey)) return;
+  let text = keys[e.key];
+  if (e.ctrlKey) {
+    if (!/^[a-z]$/i.test(e.key) || (e.key.toLowerCase() === 'c' && String(getSelection()))) return;
+    text = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
+  } else if (!text && e.key.length === 1) text = e.key;
+  if (text) { e.preventDefault(); send(text); }
+});
+$('screen').addEventListener('paste', (e) => { e.preventDefault(); send(e.clipboardData.getData('text')); });
+</script>
