@@ -11,7 +11,7 @@
 
 const Fpu = typeof module !== 'undefined' && module.exports ? require('./fpu.js') : root.WattstoneFpu;
 const Jit = typeof module !== 'undefined' && module.exports ? require('./jit.js') : root.WattstoneJit;
-const HOT = 8192, MAX_BLOCKS = 60000;
+const HOT = 32768, MAX_BLOCKS = 60000;
 const RAM_BASE = 0x80000000;
 const TWO32 = 4294967296;
 const TLB_SIZE = 1024, TLB_MASK = TLB_SIZE - 1;

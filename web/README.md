@@ -33,12 +33,17 @@ The hard disk lives in memory until you download it. There is no network.
 
 ## Speed
 
-Code that runs often is translated into JavaScript (`jit.js`); the rest, and
-anything unusual such as system or floating-point instructions, is interpreted.
-On the small kernels in `sw/bench` under Node this runs 3 to 6 times faster
-than interpreting alone. A whole operating system gains less, because much of
-what it does is not a tight loop. If the page forbids turning text into code,
-everything is interpreted and the status line says so.
+Code that has run many times (32,768) is translated into JavaScript
+(`jit.js`); the rest, and anything unusual such as system or floating-point
+instructions, is interpreted. Translating is costly, so doing it sooner makes an
+operating system boot slower, not faster. On GitHub's runners, against
+interpreting alone: the UEFI boot test ran about 1.7 times faster, the graphical
+Linux test about 1.25 times, and a short plain Linux boot about the same. Small
+loops, such as those in `sw/bench`, gain more. If the page forbids turning text
+into code, everything is interpreted and the status line says so.
+
+`WATTSTONE_HOT=n node web/test/boot.js ...` changes the threshold; 0 turns
+translation off.
 
 ## Screen, keyboard and mouse
 

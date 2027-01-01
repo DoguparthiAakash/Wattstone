@@ -64,21 +64,6 @@ jobs:
           grep -q 'wattstone-init: disk read ok' /tmp/iso.log
           sw/linux_boot/build.sh /tmp/linux /tmp/desktop desktop
           node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image
-      - name: How fast the JavaScript model boots, by translation threshold
-        run: |
-          for hot in 0 8192 32768 131072 1000000000; do
-            for n in 1 2; do
-              echo "threshold $hot"
-              WATTSTONE_HOT=$hot node web/test/boot.js linux hw/sim/linux/Image | grep 'million instructions'
-              WATTSTONE_HOT=$hot node web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image | grep 'million instructions'
-            done
-          done
-          for hot in 0 8192; do
-            echo "profile $hot"
-            rm -rf /tmp/prof
-            WATTSTONE_HOT=$hot node --cpu-prof --cpu-prof-dir=/tmp/prof web/test/boot.js desktop /tmp/desktop/arch/riscv/boot/Image > /dev/null
-            node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("/tmp/prof/"+fs.readdirSync("/tmp/prof")[0])),n=new Map(p.nodes.map(x=>[x.id,x.callFrame])),t={};p.samples.forEach((s,i)=>{const f=n.get(s),k=f.functionName+" "+f.url.split("/").pop();t[k]=(t[k]||0)+p.timeDeltas[i]});Object.entries(t).sort((a,b)=>b[1]-a[1]).slice(0,12).forEach(([k,v])=>console.log("prof",(v/1e6).toFixed(2),k))'
-          done
       - name: Kernel and ISO to try in the web page
         uses: actions/upload-artifact@v4
         with:
@@ -124,12 +109,6 @@ jobs:
         run: |
           node web/test/boot.js setup /tmp/uboot-out/u-boot.bin
           node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso
-      - name: How fast the JavaScript model boots by UEFI, by translation threshold
-        run: |
-          for hot in 0 8192 32768 131072 1000000000; do
-            echo "threshold $hot"
-            WATTSTONE_HOT=$hot node web/test/boot.js uefi /tmp/uboot-out/u-boot.bin /tmp/uefi.iso | grep 'million instructions'
-          done
       - name: Firmware and test ISO to try in the web page
         uses: actions/upload-artifact@v4
         with:
